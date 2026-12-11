@@ -49,8 +49,7 @@ public static class NavmeshGeometry
             }
             foreach (var shape in found.Shapes)
             {
-                if (shape.IsHidden || shape.IsEditorMarker || shape.Billboard is not null || shape.Material.Kind == ShaderKind.Effect || shape.Material.AlphaBlend) continue;
-                if (shape.Material.Flags1.HasFlag(ShaderFlags1.Refraction)) continue;
+                if (!IsSolidShape(shape)) continue;
                 var start = vertices.Count;
                 foreach (var p in shape.Positions) vertices.Add(Vector3.Transform(p, obj.World));
                 foreach (var i in shape.Indices) indices.Add(start + (int)i);
@@ -77,6 +76,12 @@ public static class NavmeshGeometry
         return (vertices, indices);
     }
 
+    /// <summary>Fixed, opaque render triangles that can stand in for missing decoded collision geometry.</summary>
+    internal static bool IsSolidShape(NifShape shape) =>
+        !shape.IsHidden && !shape.IsEditorMarker && shape.Billboard is null
+        && shape.Material.Kind != ShaderKind.Effect && !shape.Material.AlphaBlend
+        && !shape.Material.Flags1.HasFlag(ShaderFlags1.Refraction);
+
     /// <summary>Four of the points span a tetrahedron of some volume.</summary>
     private static bool HasVolume(Vector3[] points)
     {
@@ -100,7 +105,12 @@ public static class NavmeshGeometry
             foreach (var p in positions) vertices.Add(Vector3.Transform(p, world));
             foreach (var i in list) indices.Add(start + i);
         }
-        if (source.Pieces is not { Count: > 0 } pieces) return;
+        AddConvexCollision(source.Pieces, world, vertices, indices);
+    }
+
+    internal static void AddConvexCollision(IReadOnlyList<Vector3[]>? pieces, Matrix4x4 world, List<Vector3> vertices, List<int> indices)
+    {
+        if (pieces is not { Count: > 0 }) return;
         var pool = new BepuUtilities.Memory.BufferPool();
         try
         {

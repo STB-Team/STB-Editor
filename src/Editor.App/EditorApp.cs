@@ -32,6 +32,7 @@ internal sealed class EditorApp : IDisposable
     private EditTool _lastPanelTool = EditTool.Move;
     private readonly EditorShellTest _layoutTest = new();
     private readonly AliasScriptsTest _aliasScriptsTest = new();
+    private readonly AiPlacementTest _aiPlacementTest = new();
 
     public SessionLoader? Loader { get; private set; }
     public EditorSession? Session { get; private set; }
@@ -296,6 +297,7 @@ internal sealed class EditorApp : IDisposable
         RenderWindow.Update(this);
         _layoutTest.Step(this);
         _aliasScriptsTest.Step(this);
+        _aiPlacementTest.Step(this);
         Saver.Poll(this);
         RunAutotest();
         RunNewRecordsAutotest();
@@ -636,6 +638,7 @@ internal sealed class EditorApp : IDisposable
     public bool AutotestDone =>
         _layoutTest.Completed
         && _aliasScriptsTest.Completed
+        && _aiPlacementTest.Completed
         && (!Environment.GetCommandLineArgs().Contains("--autotest-save") || _autotestStage == 2)
         && (!Environment.GetCommandLineArgs().Contains("--autotest-new") || _newTestStage == 4)
         && (!Environment.GetCommandLineArgs().Contains("--autotest-land") || _landTestStage == 3)

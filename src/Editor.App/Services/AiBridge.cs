@@ -9,7 +9,7 @@ namespace StbEditor.App.Services;
 
 /// <summary>
 /// Local MCP server (Streamable HTTP, JSON responses) on 127.0.0.1 for compatible clients.
-/// Structured edits use ordinary undo steps and never save plugins. Optional unrestricted C# scripts require
+/// Structured edits use ordinary undo steps and never save the active plugin. Optional unrestricted C# scripts require
 /// a separate permission: their filesystem/process side effects are neither sandboxed nor undoable.
 /// Off by default (View → Settings → AI / MCP); queued calls are authorized on the UI thread.
 /// </summary>
@@ -287,6 +287,12 @@ internal sealed class AiBridge : IDisposable
             if (PermissionError(app.Settings, call.Tool.Edits, call.Tool.Scripts) is { } denied)
             {
                 call.Done.TrySetResult(ToolResult.Text(denied, true));
+                continue;
+            }
+            if (call.Tool.Edits && (app.RenderWindow.PendingProposal is not null || app.Saver.IsBusy || app.Saver.AwaitingConfirmation is not null
+                || app.Loader is not null || app.RenderWindow.NavmeshGenerating))
+            {
+                call.Done.TrySetResult(ToolResult.Text("complete the pending proposal, save, data load or navmesh generation before editing", true));
                 continue;
             }
             try

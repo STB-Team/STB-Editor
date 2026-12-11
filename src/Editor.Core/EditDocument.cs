@@ -172,6 +172,41 @@ public sealed class EditDocument
         History.Push(command);
     }
 
+    /// <summary>Creates a group of new references and any cells they need as one undoable step.</summary>
+    public void CreateReferences(string name, IReadOnlyList<(FormKey Key, RefContext Context, RefState State)> references, IReadOnlyList<Draft> drafts)
+    {
+        if (references.Count == 0) throw new ArgumentException("No references to create.", nameof(references));
+        var keys = new HashSet<FormKey>();
+        foreach (var (key, context, state) in references)
+            if (key.IsNull || context.Record is not null || state.Deleted || !keys.Add(key) || _contexts.ContainsKey(key) || _drafts.ContainsKey(key))
+                throw new InvalidOperationException($"Cannot create reference {key}.");
+        foreach (var draft in drafts)
+            if (draft.Key.IsNull || !keys.Add(draft.Key) || _contexts.ContainsKey(draft.Key) || _drafts.ContainsKey(draft.Key))
+                throw new InvalidOperationException($"Cannot create record {draft.Key}.");
+
+        try
+        {
+            foreach (var (key, context, _) in references) RegisterContext(key, context);
+            Execute(name, references.Select(r => (r.Key, Nonexistent, Nonexistent, r.State)).ToArray(), drafts);
+        }
+        catch
+        {
+            // Execute only pushes its history entry after Apply completes. Discard every part
+            // of a failed creation, including contexts for references that never existed.
+            foreach (var (key, _, _) in references)
+            {
+                _contexts.Remove(key);
+                _original.Remove(key);
+                _current.Remove(key);
+            }
+            foreach (var draft in drafts) _drafts.Remove(draft.Key);
+            Version++;
+            if (drafts.Count > 0) DraftsChanged?.Invoke();
+            foreach (var (key, _, _) in references) Changed?.Invoke(key, Nonexistent);
+            throw;
+        }
+    }
+
     public void Undo()
     {
         if (History.TakeUndo() is { } command) command.Revert(this);

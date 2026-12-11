@@ -66,6 +66,9 @@ public sealed class GpuModel : IDisposable
     /// <summary>Edges of the whole Havok collision (triangles and pieces), model space, as line pairs — for the collision view.</summary>
     public Vector3[] CollisionLines { get; set; } = [];
 
+    /// <summary>CPU geometry for spatial queries; shares the NIF's existing render and collision arrays.</summary>
+    public SceneGeometry.Model? QueryGeometry { get; set; }
+
     public required Vector3 BoundsMin { get; init; }
     public required Vector3 BoundsMax { get; init; }
 
@@ -212,6 +215,18 @@ public abstract class AsyncCache<T> : IDisposable where T : class, IDisposable
 
     public T? Get(string path) => Get(path, out _);
 
+    /// <summary>Check an existing entry without queuing a new load (e.g. a whole-scene spatial query).</summary>
+    public bool TryGetCached(string path, out T? value, out LoadState state)
+    {
+        value = null;
+        state = LoadState.Pending;
+        if (!_entries.TryGetValue(path, out var entry)) return false;
+        entry.LastUsed = Environment.TickCount64;
+        state = entry.State;
+        value = entry.Value;
+        return true;
+    }
+
     private async Task Load(string path, Entry entry)
     {
         await _workers.WaitAsync().ConfigureAwait(false);
@@ -299,7 +314,8 @@ public sealed class MeshCache(ID3D11Device device, AssetFileSystem assets)
     protected override GpuModel Create(string path, out long bytes)
     {
         var model = CreateModel(path);
-        bytes = model.Bytes;
+        bytes = model.Bytes + (long)model.CollisionLines.Length * 12
+            + (model.QueryGeometry?.CollisionBytes ?? 0);
         return model;
     }
 
@@ -348,6 +364,7 @@ public sealed class MeshCache(ID3D11Device device, AssetFileSystem assets)
             if (shapes.Count == 0) throw new FileNotFoundException("no actor parts: " + string.Join(", ", missing));
             var composite = GpuModel.Create(device, path, shapes, particles);
             composite.MissingParts = missing;
+            composite.QueryGeometry = new SceneGeometry.Model(new NavmeshGeometry.Source(shapes, false));
             return composite;
         }
 
@@ -361,6 +378,7 @@ public sealed class MeshCache(ID3D11Device device, AssetFileSystem assets)
         created.HasCollision = model.HasCollision;
         if (model.CollisionComplete && model.CollisionPieces.Count > 0) created.CollisionPieces = model.CollisionPieces;
         created.CollisionLines = CollisionLines(model);
+        created.QueryGeometry = new SceneGeometry.Model(NavmeshGeometry.Source.Of(model));
         return created;
     }
 

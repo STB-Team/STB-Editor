@@ -83,7 +83,8 @@ public sealed class RenderOptions
 
     /// <summary>Whether an object is left out of drawing and picking by the view options.</summary>
     public bool Hides(SceneObject obj) =>
-        (obj.InitiallyDisabled && !ShowInitiallyDisabled)
+        (!ShowMarkers && obj.IsModeledEditorMarker)
+        || (obj.InitiallyDisabled && !ShowInitiallyDisabled)
         || (HiddenGroups.Count > 0 && HiddenGroups.Contains(Group(obj.BaseSignature)))
         || (CurrentCellOnly && CurrentCell is { } cell && obj.Cell != cell)
         || (HiddenReferences.Count > 0 && HiddenReferences.Contains(obj.Reference))
@@ -652,7 +653,8 @@ public sealed unsafe class SceneRenderer : IDisposable
             // Actors whose look could not be put together stay boxes.
             if (!swapped && obj.Kind == SceneObjectKind.Actor && obj.Model is not { Shapes.Count: > 0 })
             {
-                _actors.Add(instance with { Highlight = new Vector4(0.25f, 0.75f, 0.35f, 1f) });
+                var color = Options.Proposed.Contains(obj) ? RenderOptions.ProposedTint with { W = 1f } : new Vector4(0.25f, 0.75f, 0.35f, 1f);
+                _actors.Add(instance with { Highlight = color });
                 if (selected) _selectedShapes.Add((_actorCapsule.Shapes[0], instance));
                 continue;
             }
@@ -715,6 +717,7 @@ public sealed unsafe class SceneRenderer : IDisposable
                 var color = obj.Light is not null ? new Vector4(1f, 0.85f, 0.3f, 1f)
                     : obj.ModelFailed ? new Vector4(0.95f, 0.25f, 0.25f, 1f)
                     : new Vector4(0.35f, 0.6f, 1f, 1f);
+                if (Options.Proposed.Contains(obj)) color = RenderOptions.ProposedTint with { W = 1f };
                 var marker = new InstanceData { World = Matrix4x4.CreateTranslation(obj.Position), Highlight = color };
                 _markers.Add(marker);
                 if (selected) _selectedShapes.Add((_markerBox.Shapes[0], marker));

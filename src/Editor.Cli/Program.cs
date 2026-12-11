@@ -19,6 +19,12 @@ if (command == "collisiontest")
     return;
 }
 
+if (command == "navchecktest")
+{
+    NavmeshCheckTests.Run();
+    return;
+}
+
 if (command == "mathtest")
 {
     var rng = new Random(1);

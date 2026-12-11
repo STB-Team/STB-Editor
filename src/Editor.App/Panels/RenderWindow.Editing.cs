@@ -1379,6 +1379,7 @@ internal sealed partial class RenderWindow
     /// <summary>Forgets the scene (its records belong to a workspace that is being closed).</summary>
     public void DropScene()
     {
+        Decide(false, "the cell was reloaded");
         _scene = null;
         _selection.Clear();
         _loading = null;

@@ -50,7 +50,7 @@ public static class Picking
 
         foreach (var obj in scene.Objects)
         {
-            if (exclude.Contains(obj) || obj.IsDeleted || obj.Kind != SceneObjectKind.Mesh || obj.Model is not { Shapes.Count: > 0 } model) continue;
+            if (exclude.Contains(obj) || obj.IsDeleted || obj.IsModeledEditorMarker || obj.Kind != SceneObjectKind.Mesh || obj.Model is not { Shapes.Count: > 0 } model) continue;
             // Only objects whose footprint can be under the point.
             var dx = obj.BoundsCenter.X - origin.X;
             var dy = obj.BoundsCenter.Y - origin.Y;

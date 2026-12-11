@@ -166,6 +166,7 @@ internal sealed partial class RenderWindow : Panel
 
     public override void OnSessionChanged(EditorApp app)
     {
+        Decide(false, "the workspace was reloaded");
         _renderer?.Dispose();
         _renderer?.Meshes.Dispose();
         _renderer?.Textures.Dispose();
@@ -200,6 +201,7 @@ internal sealed partial class RenderWindow : Panel
                 OpenExterior(app, draftWorld, g.Point.X, g.Point.Y);
                 return;
             }
+            Decide(false, "the cell was reloaded");
             var draftBuilder = Builder(session);
             _loadingTitle = draft.EditorId;
             _streaming = false;
@@ -215,6 +217,7 @@ internal sealed partial class RenderWindow : Panel
         var placement = record?.Winner.Cell;
         if (placement is null) return;
 
+        Decide(false, "the cell was reloaded");
         var builder = Builder(session);
         _loadingTitle = record!.EditorId ?? session.Workspace.FormIdText(cellKey);
         _streaming = false;
@@ -305,6 +308,7 @@ internal sealed partial class RenderWindow : Panel
     public void OpenExterior(EditorApp app, FormKey world, int x, int y)
     {
         if (app.Session is not { } session) return;
+        Decide(false, "the cell was reloaded");
         _pendingFocus = null;
         var builder = Builder(session);
         _loadingTitle = $"{(_document?.Draft(world)?.EditorId ?? session.Catalog.Get(world)?.EditorId ?? world.ToString())} [{x}, {y}]";
@@ -329,6 +333,7 @@ internal sealed partial class RenderWindow : Panel
         var cy = (int)MathF.Floor(_camera.Position.Y / TerrainCell.CellSize);
         if (cx == _scene.CenterCell.X && cy == _scene.CenterCell.Y) return;
 
+        Decide(false, "the cell grid was reloaded");
         var builder = Builder(session);
         var radius = _gridRadius;
         _loadingTitle = TF($"cells around {cx}, {cy}");
@@ -424,6 +429,7 @@ internal sealed partial class RenderWindow : Panel
     public void Update(EditorApp app)
     {
         if (app.Session is null || _renderer is null) return;
+        ValidatePendingProposal();
         PollLoading(app);
         PollDoor(app);
         FinishHavokSim();
@@ -515,7 +521,7 @@ internal sealed partial class RenderWindow : Panel
         var background = _scene?.IsInterior == true ? new Vector4(0.05f, 0.05f, 0.06f, 1) : _skyColour ?? new Vector4(0.50f, 0.60f, 0.72f, 1);
         try
         {
-            _renderer.Render(_scene, _camera, _target, _selection, background);
+            RenderWithPlacementPreview(background);
             if (_scene is not null) _framesRendered++;
             ServeCaptures(app);
         }

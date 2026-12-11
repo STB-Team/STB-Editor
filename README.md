@@ -27,8 +27,9 @@ that every Creation Kit or xEdit operation has an equivalent.
 | Navmesh | Display, selection, movement, deletion, triangle creation, flags, Finalize (doors, links and NAVI), per-cell generation |
 
 **AI / MCP:** a compatible HTTP MCP client can access the open, unsaved session: screenshots, camera,
-FormKeys, structured edits with undo, and proposals requiring a user decision. The bridge is off by
-default; direct edits and **UNSANDBOXED C# scripts** have separate permissions. External script effects
+FormKeys, measured object bounds and collision/terrain queries, navmesh inspection and generation,
+batch placement with Undo or reviewed proposals, and verified isolated test copies. The bridge is off
+by default; direct edits and **UNSANDBOXED C# scripts** have separate permissions. External script effects
 are not undoable. This is a ready-made local interface, not a model-exclusive capability: a coding agent
 with a shell and source access can build alternative IPC or a harness. Claude Code is only an optional,
 collapsed launcher in the AI / MCP window, not a requirement for other clients. See the
@@ -48,7 +49,8 @@ collapsed launcher in the AI / MCP window, not a requirement for other clients. 
 - No general NIF editor, SKSE live-link or built-in LOD/local-map generator. Use external LOD tools
   such as xLODGen, TexGen and DynDOLOD; Skyrim renders its local map itself.
 - Framework inspection covers SPID, KID, BOS, FLM, DESC, SRD, OAR and DAR, not IED or SkyPatcher/CDF.
-- MCP has no dedicated plugin/navmesh-check tools or proposals for arbitrary field edits.
+- MCP has no dedicated full-plugin checker or proposals for arbitrary field edits. Geometry queries
+  cover the loaded scene and decoded collision only, not the game's live physics.
 
 ## Download
 

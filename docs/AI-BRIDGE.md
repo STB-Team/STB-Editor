@@ -72,19 +72,39 @@ does not replace those tools. It does not connect to running Skyrim and is not a
 | `get_status` | Plugins, active file, unsaved changes, cell, camera, selection, marks; `ai_may_change` and `ai_may_run_scripts` |
 | `screenshot` | Viewport screenshot with annotations and overlay; waits for models and textures to load |
 | `set_camera`, `look_at`, `load_cell` | Camera, focus on an object, load a cell or world grid |
+| `set_view_options` | Read/change markers, collision, navmesh, disabled objects, shading and other viewport display options without editing records |
 | `list_objects`, `pick`, `select` | Nearby objects, object under a screenshot point, selection |
-| `move_objects`, `place_object`, `delete_objects` | Structured object edits through normal undo commands |
+| `get_object_bounds` | World AABB from transformed model geometry and decoded collision, reported separately |
+| `raycast`, `get_surface_height` | Ray or vertical floor query against loaded Havok collision and LAND; optional explicitly labelled render fallback |
+| `move_objects`, `place_object`, `delete_objects`, `place_objects` | Structured object edits through normal undo commands; batch placement is all-or-nothing |
+| `list_navmeshes`, `get_navmesh`, `check_navmeshes` | Loaded NAVM identities, paged geometry/links and diagnostics including unsaved edits |
+| `generate_navmesh`, `navmesh_generation_status`, `finalize_navmeshes` | Start normal generation for the current cell, get its result, and finalize links/doors/NAVI |
+| `save_test_copy` | Verify and write a separate, uniquely named test directory under `%LOCALAPPDATA%/STBEditor/previews`; never save the active file |
 | `undo` | Undo or redo steps |
 | `find_records`, `get_record`, `set_field` | Search, record fields, editing by path (`Name`, `Configuration.HealthOffset`, `Keywords[1]`) |
 | `use_info`, `framework_info` | References and placements, SKSE framework configs, SPID for NPCs |
 | `annotate`, `clear_annotations`, `get_user_marks` | Scene annotations and user K marks |
-| `propose_changes`, `proposal_status` | Preview moves, rotations and deletions; the user applies them as one undo step or rejects them |
+| `propose_changes`, `propose_placements`, `proposal_status` | Preview moves, rotations, deletions or a batch of new objects; user applies them as one undo step or rejects them |
 | `get_journal` | Session log, undo history, latest crash report |
 | `run_script` | Arbitrary C# through the existing ScriptHost, only with separate permission |
 
 Proposals are available without direct-edit permission: the user decides with **Enter / Apply**
-or **Backspace / Reject**. Preview object positions are not yet recorded document commands.
-Proposals do not cover arbitrary field edits or scripts.
+or **Backspace / Reject**. Pending placement preview objects are not editable references; IDs are
+allocated only on acceptance. A pending proposal blocks other structured mutations. Proposals do
+not cover arbitrary field edits or scripts.
+
+For location design, use `load_cell`, `list_objects`, `get_object_bounds` and screenshots before
+placing. `raycast` and `get_surface_height` report their data source; `render_fallback` is not physical
+collision, and unloaded or unsupported objects can be missed. `check_navmeshes` reports structural
+issues, not in-game pathfinding. Generation replaces the largest NAVM of the open cell (or creates
+one), keeps the others, and normally performs Finalize afterwards. Review all resulting meshes and
+links; do not indiscriminately regenerate cells with scripted doors or multiple floors.
+
+After applying or directly editing placements, `save_test_copy` prepares and verifies a copy using the
+same plugin filename (and therefore ModKey), a unique directory, and the normal writer. It refuses
+lossy or skipped records, and master changes need `allow_master_changes: true` after reviewing the
+returned lists. The live document, Undo history and active file are not changed. The copy does not
+include loose assets; testing it in a separate profile is a separate user-authorized step.
 
 ## Permissions and safety boundaries
 
@@ -92,14 +112,15 @@ Proposals do not cover arbitrary field edits or scripts.
 |---|---|---|
 | `AiBridge` | `false` | Local HTTP server, inspection, navigation, screenshots, annotations, proposals |
 | `AiBridgePort` | `47110` | Endpoint port |
-| `AiBridgeEdits` | `false` | Direct structured edits and undo through the bridge |
+| `AiBridgeEdits` | `false` | Direct structured edits, undo, navmesh generation/finalization, isolated test copy |
 | `AiBridgeScripts` | `false` | Additionally, `run_script`; requires both the bridge and direct edits to be enabled |
 
 - The server listens on `127.0.0.1`; requests with an unrelated browser `Origin` are rejected.
   This does not authenticate local processes: permissions apply to all clients that can reach
   the endpoint. Do not expose the port through a proxy or tunnel.
-- Structured tools have **no save-plugin command**; their changes remain in the document until
-  the user saves. This is not a general guarantee that AI cannot write files.
+- Structured tools have **no command to save the active file**; their changes remain in the document
+  until the user saves. `save_test_copy` writes only a new isolated directory and accepts no path.
+  This is not a general guarantee that AI cannot write files.
 - **`run_script` is UNSANDBOXED.** C# runs with the editor process's privileges and can read and
   write files, launch processes and execute other local code. Record edits through the supplied
   API are collected into an undo command, but external effects, file writes and process launches
