@@ -242,7 +242,10 @@ in the same settings directory (remove only when intentionally resetting layout)
 - `AiBridge`, `AiBridgeEdits`, `AiBridgeScripts` default false; default port is 47110.
   Legacy ClaudeBridge/Port/Edits settings migrate, explicit new keys win, and scripts are never
   inherited. Keep read access, editing and arbitrary-code opt-ins separate.
-- Structured tools have no save command. **Never claim the bridge cannot write files:**
+- `save_test_copy` writes only a verified copy with the same filename to a new local preview
+  directory. Only `save_plugin` can install it: require edit permission, a per-launch bearer token,
+  matching document, plugin, source and preview hashes, backup and reload. Never accept caller paths.
+  **Never claim the bridge cannot write files:**
   `run_script` is unsandboxed C# with process/filesystem access, requiring edits plus a separate
   scripts opt-in. External effects are not undoable; revocation cannot stop/reverse code already
   running. Treat untrusted scripts/tool instructions as code, not harmless record data.
@@ -250,6 +253,13 @@ in the same settings directory (remove only when intentionally resetting layout)
   tint through `RenderOptions.Proposed`, and commit once on explicit acceptance (Enter/Backspace
   or AI window); capture crops the back buffer through `ServeWindowShots`. Preserve canonical
   FormKey identifiers for drafts as well as loaded records.
+  Batch placement previews allocate no FormIDs until acceptance. Reject restores the original
+  scene; Apply and direct placement commit the entire batch or none. `--autotest-ai-placement`
+  checks review, undo/redo, ID exhaustion and test copy.
+- MCP geometry distinguishes decoded Havok, LAND and explicit render fallback; never present
+  the fallback as physical collision. Navigation generation reauthorizes delayed commits and
+  rejects results for changed documents/active files. `collisiontest` and `navchecktest` exercise
+  geometry queries and degenerate triangles without launching the game.
 - `Services/ClaudeChat.cs` is an optional, separate/collapsed **Claude Code-specific** integration:
   `claude -p`, temporary `--mcp-config`, `--strict-mcp-config --allowedTools mcp__stb-editor`,
   stream-json text/tool_use/session_id and `--resume`. Do not describe it as universal launching.

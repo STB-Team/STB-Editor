@@ -26,6 +26,8 @@ public sealed class SceneLight
 /// <summary>A placed reference (or one part of a static collection) in the loaded area.</summary>
 public sealed class SceneObject
 {
+    private static readonly ModKey MarkerMaster = ModKey.FromNameAndExtension("Skyrim.esm");
+
     public required FormKey Reference { get; init; }
 
     /// <summary>The winning REFR/ACHR record (Mutagen getter).</summary>
@@ -38,6 +40,9 @@ public sealed class SceneObject
     public string? BaseEditorId { get; init; }
     public required SceneObjectKind Kind { get; init; }
     public string? ModelPath { get; init; }
+
+    /// <summary>Built-in COC/X markers have NIFs whose shapes are not named EditorMarker.</summary>
+    public bool IsModeledEditorMarker => Base.ModKey == MarkerMaster && Base.ID is 0x32 or 0x34 or 0x3B;
 
     /// <summary>Owning cell, for the inspector and later for saving.</summary>
     public FormKey Cell { get; init; }

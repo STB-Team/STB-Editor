@@ -16,10 +16,10 @@ using ToolResult = StbEditor.App.Services.AiBridge.ToolResult;
 namespace StbEditor.App.Services;
 
 /// <summary>
-/// Tools offered by the generic MCP bridge. Structured edits use ordinary undo steps without saving plugins.
+/// Structured edits use ordinary undo steps. Only save_plugin installs a verified preview.
 /// run_script is separately authorized unrestricted C#: its external side effects cannot be undone.
 /// </summary>
-internal static class AiTools
+internal static partial class AiTools
 {
     public sealed record Tool(string Name, string Description, JsonObject Schema, bool Edits, Func<EditorApp, JsonElement, Task<ToolResult>> Run, bool Scripts = false)
     {
@@ -30,7 +30,8 @@ internal static class AiTools
         "STB Editor is a Skyrim SE Creation Kit replacement; these tools drive the copy the user has open. World units: Skyrim units " +
         "(Z up, one cell = 4096); headings in degrees, 0 = north, clockwise; pitch in degrees, negative looks down. Records and " +
         "references are named by EditorID, FormID as the editor shows it (e.g. 0001A2B3, load-order prefixed) or 'ID:Plugin.esp'. " +
-        "Structured record/reference edits use undo steps and are NOT saved: the user reviews and saves (Ctrl+S). No save tool is offered. " +
+        "Edits stay in memory until Ctrl+S or an authenticated save_plugin call with the original and inspected preview hashes. " +
+        "save_test_copy writes only an isolated copy under the editor's local preview directory. " +
         "run_script requires separate explicit permission AND edit permission: it executes unrestricted local C#, with filesystem/process " +
         "access; external side effects are NOT sandboxed or undoable. Revoking permission rejects queued scripts and record commits, " +
         "but cannot stop or undo already-started code. Look with screenshot after changing things; leave notes with annotate; " +
@@ -151,7 +152,10 @@ internal static class AiTools
 
     // ------------------------------------------------------------------ the tools
 
-    public static readonly Tool[] All =
+    public static readonly Tool[] All;
+    static AiTools()
+    {
+        All =
     [
         new("get_status", "What the editor has open: load order, active file, unsaved changes, the Render Window (cell, camera, selection), marks and notes.",
             Schema(), false, (app, _) => Ok(Status(app))),
@@ -424,6 +428,8 @@ internal static class AiTools
             // Not an edit by itself: nothing changes until the user applies it.
             false, async (app, a) =>
             {
+                if (app.RenderWindow.PendingProposal is not null) return ToolResult.Text("decide the pending proposal before making another", true);
+                if (app.RenderWindow.IsLoading || app.RenderWindow.NavmeshGenerating || app.Saver.IsBusy) return ToolResult.Text("the editor is busy", true);
                 if (!a.TryGetProperty("changes", out var changes) || changes.ValueKind != JsonValueKind.Array) return ToolResult.Text("changes must be an array", true);
                 var list = new List<(SceneObject, RefState)>();
                 var missing = new List<string>();
@@ -451,7 +457,7 @@ internal static class AiTools
                 });
             }),
 
-        new("proposal_status", "What the user did with a proposal (pending, applied, rejected); with wait_seconds waits for it.",
+        new("proposal_status", "Proposal state (pending, applied, rejected or failed); optionally wait for a decision.",
             Schema(("proposal", "integer", "its number (default: the last one)", false), ("wait_seconds", "number", "at most 600", false)),
             false, async (app, a) =>
             {
@@ -461,7 +467,7 @@ internal static class AiTools
                 if (proposal is null) return ToolResult.Text("no such proposal", true);
                 var wait = Math.Clamp(Num(a, "wait_seconds") ?? 0, 0, 600);
                 if (wait > 0 && proposal.Status == "pending") await Task.WhenAny(proposal.Decided.Task, Task.Delay(TimeSpan.FromSeconds(wait)));
-                return ToolResult.Json(new JsonObject { ["proposal"] = proposal.Id, ["title"] = proposal.Title, ["status"] = proposal.Status });
+                return ToolResult.Json(ProposalInfo(proposal));
             }),
 
         new("get_journal", "The editor's recent log (warnings and errors first), the undo history and the newest crash report — what happened in this session.",
@@ -505,14 +511,22 @@ internal static class AiTools
                 {
                     if (AiBridge.PermissionError(editor.Settings, true, true) is { } denied)
                         return ToolResult.Text(denied + "\nRecord edits were not committed. Already-started C# may have caused external side effects.", true);
-                    if (editor.Session != session || editor.Document != document)
-                        return ToolResult.Text("the open session changed; record edits were not committed. External script side effects cannot be undone.", true);
+                    if (editor.Session != session || editor.Document != document || editor.RenderWindow.PendingProposal is not null
+                        || editor.RenderWindow.NavmeshGenerating || editor.Saver.IsBusy)
+                        return ToolResult.Text("the open session changed or became busy; record edits were not committed. External script side effects cannot be undone.", true);
                     var edits = outcome.Edits.Select(r => (r, RecordPlace.TopLevel, (RefContext?)null)).ToList();
                     if (edits.Count > 0) editor.Document.CommitEdits("AI: script", edits);
                     return ToolResult.Text((outcome.Output.Length > 0 ? outcome.Output.TrimEnd() + "\n\n" : "") + $"done in {outcome.Time.TotalSeconds:0.0} s; {edits.Count} record(s) changed (one undo step, not saved). External code/file/process side effects are not undoable.");
                 });
             }, Scripts: true),
+        ..ViewTools,
+        ..GeometryTools,
+        ..NavmeshToolsMcp,
+        ..PlacementTools,
+        ..ProjectTools,
+        ..TestCopyTools,
     ];
+    }
 
     // ------------------------------------------------------------------ bodies
 
@@ -544,6 +558,10 @@ internal static class AiTools
         {
             ["editor"] = typeof(AiTools).Assembly.GetName().Version?.ToString(),
             ["loaded"] = session is not null,
+            ["loading"] = app.Loader is not null,
+            ["pending_proposal"] = window.PendingProposal?.Id,
+            ["save_authorized_session"] = app.Bridge.SaveEnabled && app.Settings.AiBridgeEdits,
+            ["mo2_profile"] = session?.Game.Mo2?.ProfileName,
             ["plugins"] = session?.Workspace.Plugins.Count,
             ["active_file"] = app.ActivePlugin?.Name,
             ["unsaved_changes"] = app.Document.PendingCount,

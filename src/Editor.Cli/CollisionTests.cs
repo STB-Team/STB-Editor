@@ -12,7 +12,8 @@ internal static class CollisionTests
             new(-1,-1,1), new(1,-1,1), new(-1,1,1), new(1,1,1)];
         Check(cube, "cube", expectedEdges: 12);
         Check(CycleRegression(), "near-coplanar face-cycle regression");
-        Console.WriteLine("collisiontest: PASS: cube edges, hull bounds, unique finite edges and positive inertia");
+        SceneGeometryTests.Run();
+        Console.WriteLine("collisiontest: PASS: cube edges, hull bounds, unique finite edges, positive inertia and spatial queries");
     }
 
     private static void Check(Vector3[] points, string name, int? expectedEdges = null)

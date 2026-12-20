@@ -73,6 +73,34 @@ public sealed class ActivePlugin
         return new FormKey(ModKey, _next++);
     }
 
+    /// <summary>Allocates IDs for one transaction. Failed preparation/commit leaves all IDs available again.</summary>
+    public T AllocateBatch<T>(Func<Func<uint?, FormKey>, T> create)
+    {
+        var next = _next;
+        var allocated = new List<uint>();
+        FormKey Take(uint? requested)
+        {
+            FormKey key;
+            if (requested is { } id)
+            {
+                if (id < _floor || id > _limit || !_used.Add(id))
+                    throw new InvalidOperationException($"{Name}: object ID {id:X6} is reserved, occupied or out of range");
+                key = new FormKey(ModKey, id);
+                _next = Math.Max(_next, id + 1);
+            }
+            else key = Allocate();
+            allocated.Add(key.ID);
+            return key;
+        }
+        try { return create(Take); }
+        catch
+        {
+            _next = next;
+            foreach (var id in allocated) _used.Remove(id);
+            throw;
+        }
+    }
+
     /// <summary>Same plugin identity and FormID counter, written to another file (tests, "save a copy").</summary>
     public ActivePlugin RetargetedTo(string path) => new(_next, _limit, _floor, [.. _used])
     {

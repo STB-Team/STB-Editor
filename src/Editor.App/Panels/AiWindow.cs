@@ -36,7 +36,8 @@ internal sealed class AiWindow
         if (ImGui.IsItemHovered()) ImGui.SetTooltip(T("Compatible MCP clients on this computer can inspect the live editor, capture the viewport, move the camera, select objects and propose edits. No model or Claude CLI is required by the bridge. Only local programs can connect."));
         var edits = settings.AiBridgeEdits;
         ImGui.BeginDisabled(!on && !edits);
-        if (ImGui.Checkbox(T("Allow AI edits (structured edits are undoable; no plugin save tool)"), ref edits)) { settings.AiBridgeEdits = edits; settings.Save(); }
+        if (ImGui.Checkbox(T("Allow AI edits, project selection and proposal decisions"), ref edits)) { settings.AiBridgeEdits = edits; settings.Save(); }
+        if (app.Bridge.SaveEnabled && edits) ImGui.TextWrapped(T("Clients with the launch token can save verified plugins. Saving resets Undo."));
         ImGui.EndDisabled();
         var scripts = settings.AiBridgeScripts;
         ImGui.BeginDisabled((!on || !edits) && !scripts);

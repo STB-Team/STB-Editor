@@ -20,7 +20,7 @@ internal sealed class EditorApp : IDisposable
     private readonly GraphicsDevice _graphics;
     private readonly CommandLine _options;
     private readonly List<Panel> _panels;
-    private readonly DataDialog _dataDialog;
+    private DataDialog _dataDialog;
     private readonly ActiveFileDialog _activeDialog;
     private RenderWindow.ViewState? _restoreView;
     private readonly List<FormKey> _history = [];
@@ -32,8 +32,10 @@ internal sealed class EditorApp : IDisposable
     private EditTool _lastPanelTool = EditTool.Move;
     private readonly EditorShellTest _layoutTest = new();
     private readonly AliasScriptsTest _aliasScriptsTest = new();
+    private readonly AiPlacementTest _aiPlacementTest = new();
 
     public SessionLoader? Loader { get; private set; }
+    internal AiTools.VerifiedCopy? VerifiedPreview { get; set; }
     public EditorSession? Session { get; private set; }
     public Settings Settings => _settings;
     public ImGuiLayer Ui => _imgui;
@@ -164,6 +166,16 @@ internal sealed class EditorApp : IDisposable
             _dataDialog.Show();
     }
 
+    internal void StartProject(GameInstall game)
+    {
+        SetActivePlugin(null);
+        _settings.Mo2Profile = game.Mo2?.ProfileName;
+        _settings.LoadOnly = null;
+        _settings.Save();
+        _dataDialog = new DataDialog(this);
+        StartLoading(game);
+    }
+
     public void StartLoading(GameInstall game)
     {
         CloseSession();
@@ -183,6 +195,7 @@ internal sealed class EditorApp : IDisposable
     /// <summary>Releases the workspace (and with it every open plugin file).</summary>
     public void CloseSession()
     {
+        VerifiedPreview = null;
         Session?.Dispose();
         Session = null;
         FormWindows.CloseAll();
@@ -296,6 +309,7 @@ internal sealed class EditorApp : IDisposable
         RenderWindow.Update(this);
         _layoutTest.Step(this);
         _aliasScriptsTest.Step(this);
+        _aiPlacementTest.Step(this);
         Saver.Poll(this);
         RunAutotest();
         RunNewRecordsAutotest();
@@ -636,6 +650,7 @@ internal sealed class EditorApp : IDisposable
     public bool AutotestDone =>
         _layoutTest.Completed
         && _aliasScriptsTest.Completed
+        && _aiPlacementTest.Completed
         && (!Environment.GetCommandLineArgs().Contains("--autotest-save") || _autotestStage == 2)
         && (!Environment.GetCommandLineArgs().Contains("--autotest-new") || _newTestStage == 4)
         && (!Environment.GetCommandLineArgs().Contains("--autotest-land") || _landTestStage == 3)

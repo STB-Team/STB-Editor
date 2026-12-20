@@ -25,6 +25,13 @@ internal sealed partial class RenderWindow
     private DateTime _navGenStarted;
     private string? _navGenSummary;
     private List<WaterPlane> _navGenWater = [];
+    private Func<EditorApp, string?>? _navGenCommitGuard;
+
+    /// <summary>Machine-readable status of the last generation (including one started in the GUI).</summary>
+    public int NavmeshGenerationId { get; private set; }
+    public string NavmeshGenerationState { get; private set; } = "idle";
+    public FormKey? NavmeshGenerationCell => NavmeshGenerationId == 0 ? null : _navGenCell;
+    public bool NavmeshGenerationFinalized { get; private set; }
 
     /// <summary>The generation still running (the panel shows it, autotests wait for it).</summary>
     public bool NavmeshGenerating => _navGen is not null;
@@ -36,7 +43,7 @@ internal sealed partial class RenderWindow
     /// <summary>Starts generating the open cell's navmesh; false (and a log line) when it cannot start.</summary>
     public bool GenerateNavmesh(EditorApp app, NavmeshGenerationSettings settings)
     {
-        if (_navGen is not null || _scene is not { } scene || app.Session is not { } session || _document is null) return false;
+        if (_navGen is not null || _loading is not null || PendingProposal is not null || _scene is not { } scene || app.Session is not { } session || _document is null) return false;
         if (_cell is not { } cell)
         {
             Log.Warn(T("Generate navmesh: no cell open"));
@@ -69,6 +76,9 @@ internal sealed partial class RenderWindow
         _navGenStarted = DateTime.UtcNow;
         _navGenSummary = null;
         _navGenWater = scene.Water.ToList();
+        NavmeshGenerationId++;
+        NavmeshGenerationState = "running";
+        NavmeshGenerationFinalized = false;
         _navGen = Task.Run(() =>
         {
             // The NIF's collision is not kept on the GPU model: read each mesh once here.
@@ -106,14 +116,32 @@ internal sealed partial class RenderWindow
     {
         if (_navGen is not { IsCompleted: true } task) return;
         _navGen = null;
+        var guard = _navGenCommitGuard;
+        _navGenCommitGuard = null;
+        NavmeshGenerationState = "failed";
         if (!task.IsCompletedSuccessfully)
         {
             _navGenSummary = TF($"Navmesh generation failed: {task.Exception?.GetBaseException().Message}");
             Log.Error(_navGenSummary);
             return;
         }
-        if (_scene is null || _scene != _navGenScene || _cell != _navGenCell || app.Session is not { } session || _document is null)
+        if (guard?.Invoke(app) is { } discarded)
         {
+            NavmeshGenerationState = "discarded";
+            _navGenSummary = TF($"Navmesh generation discarded: {discarded}");
+            Log.Warn(_navGenSummary);
+            return;
+        }
+        if (PendingProposal is not null)
+        {
+            NavmeshGenerationState = "discarded";
+            _navGenSummary = T("Navmesh generation: a layout proposal is pending — the result was dropped");
+            Log.Warn(_navGenSummary);
+            return;
+        }
+        if (_loading is not null || _scene is null || _scene != _navGenScene || _cell != _navGenCell || app.Session is not { } session || _document is null)
+        {
+            NavmeshGenerationState = "discarded";
             _navGenSummary = T("Navmesh generation: another cell was opened meanwhile — the result was dropped");
             Log.Warn(_navGenSummary);
             return;
@@ -139,7 +167,11 @@ internal sealed partial class RenderWindow
         NavigationMesh mesh;
         if (target is not null) mesh = (NavigationMesh)_document.WorkingCopy(target.Key, target.Record);
         else if (NewNavmesh(app, cell) is { } fresh) mesh = fresh;
-        else return;
+        else
+        {
+            _navGenSummary = T("A new navmesh goes into the active file — choose it first.");
+            return;
+        }
 
         Fill(mesh.Data!, generated, _navGenWater);
         NavmeshTools.Rebuild(mesh);
@@ -155,7 +187,12 @@ internal sealed partial class RenderWindow
             + (generated.DroppedPieces > 0 ? TF($"; {generated.DroppedPieces} separate piece(s) left out (table tops, roofs, ledges)") : "")
             + (others > 0 ? TF($"; the cell has {others} more navmesh(es) — delete what overlaps") : "");
         Log.Info(_navGenSummary);
-        if (FinalizeNavmeshes(app, true) is { } finalized) _navGenSummary += "\n" + finalized;
+        NavmeshGenerationState = "completed";
+        if (FinalizeNavmeshes(app, true) is { } finalized)
+        {
+            NavmeshGenerationFinalized = true;
+            _navGenSummary += "\n" + finalized;
+        }
     }
 
     /// <summary>The generated vertices and triangles in place of the old ones (door triangles and links: Finalize).</summary>

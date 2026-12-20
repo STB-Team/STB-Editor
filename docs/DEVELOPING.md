@@ -53,7 +53,7 @@ The optional [AI/MCP bridge](AI-BRIDGE.md), `Services/AiBridge.cs` / `AiTools.cs
 it is not a model provider. `ClaudeChat.cs` is only an optional launcher for installed Claude Code.
 `AiBridge`, `AiBridgeEdits`, and `AiBridgeScripts` default to false. Arbitrary `run_script` is not sandboxed:
 it requires all three permissions, and external file/process side effects cannot be undone.
-The absence of a structured save command does not mean AI cannot write files.
+`save_plugin` also requires a process-scoped bearer token and the verified source and preview hashes.
 
 New records (cells, worlds) are **drafts** (`Core/EditDocument.cs`: `CellDraft`, `WorldDraft`): ordinary
 mutable Mutagen `Cell`/`Worldspace` records held in the document until saving. `Core/NewRecords.cs`
@@ -131,6 +131,7 @@ hidden object groups; neither should wait indefinitely for deliberately unloaded
 | `--psys <name>` | Draw only particle systems with this name, including Preview |
 | `--object-shot <FormID> out.bmp [size] [yaw] [pitch] [zoom]` | Close-up base-object Preview render; wait for assets and play ~1 s of animation |
 | `--autotest-save <dir>` (with `--cell` and `--pick fx,fy`) | Edit → save → reload on a copy; restore `settings.json` afterward |
+| `--autotest-ai-placement <dir>` (with `--cell`) | MCP batch proposal reject/apply, direct placement, undo/redo, failed placement with exhausted IDs, reload, verified isolated test copy |
 | `--autotest-new <dir>` | New interior + object, new world + objects (including a nonexistent cell) → save a new plugin in dir → reload; log `autotest-new:` |
 | `--autotest-land <dir>` (with `--cell`) | Hill at the central cell edge, Ctrl+Z / Ctrl+Y, paint, save new plugin, reload, compare height; log `autotest-land:` |
 | `--autotest-landview <dir>` | New world with flat terrain, hill, snow, grass, smoothing for screenshots; save nothing |

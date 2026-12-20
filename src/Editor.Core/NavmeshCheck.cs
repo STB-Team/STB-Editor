@@ -9,7 +9,7 @@ public sealed record NavmeshIssue(int? Triangle, int? Vertex, string Problem, bo
 
 /// <summary>
 /// CK: Check NavMeshes — what makes actors stop, walk into walls or the game misbehave: triangles with repeated or
-/// out-of-range corners, with no area, facing down; edges shared by more than two triangles; vertices at the same place;
+/// out-of-range corners, with no area in 3D or in the XY projection, facing down; edges shared by more than two triangles; vertices at the same place;
 /// vertices no triangle uses; links (inside the navmesh) to triangles that do not exist or do not link back.
 /// </summary>
 public static class NavmeshCheck
@@ -32,6 +32,7 @@ public static class NavmeshCheck
             if (c[0] == c[1] || c[1] == c[2] || c[0] == c[2]) { issues.Add(new(t, null, "two corners are the same vertex", true)); continue; }
             var normal = Vector3.Cross(P(c[1]) - P(c[0]), P(c[2]) - P(c[0]));
             if (normal.Length() / 2 < 1f) issues.Add(new(t, null, "no area (corners in a line)", true));
+            else if (MathF.Abs(normal.Z) / 2 < 1f) issues.Add(new(t, null, "no area seen from above (XY projection)", true));
             else if (normal.Z < 0) issues.Add(new(t, null, "faces down (clockwise seen from above)", false));
             for (var e = 0; e < 3; e++)
             {

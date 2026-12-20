@@ -2,6 +2,24 @@
 
 Each `## <version>` section is the release description on GitHub (see the Release section of `docs/DEVELOPING.md`).
 
+## Unreleased
+
+- MCP can open projects, choose an existing plugin (default `STB.esp`), decide proposals and
+  save a verified preview with a backup. Saving requires an additional per-launch token.
+  Batch placements accept externally allocated local object IDs.
+
+- Preview AI placements before choosing an active file. Apply prompts for a destination if needed.
+  MCP `get_status` now reports the loaded MO2 profile.
+
+- AI / MCP location design: control viewport display options, measure placed objects and query decoded collision or terrain;
+  inspect, check, generate and finalize loaded navmeshes. Structural checks detect degenerate
+  triangles, including zero-area XY projections.
+- Preview and apply batches of new objects with one Undo step, or place a validated batch directly.
+  Declining a proposal or failing to allocate any FormID leaves the document unchanged.
+- Save a verified test copy in a unique local preview directory without changing the active
+  plugin or load order.
+- Hiding markers now also excludes Skyrim's modeled X/COC markers from the view and picking.
+
 ## 0.77.4
 
 - Removed the duplicate application name and "Creation studio" branding from the editor toolbar.

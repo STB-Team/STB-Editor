@@ -12,6 +12,29 @@ namespace StbEditor.Data.Raw;
 /// </summary>
 public static class RawSplice
 {
+    public static byte[] PreserveHeader(byte[] original, byte[] written)
+    {
+        static int HeaderEnd(byte[] file)
+        {
+            var size = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(4));
+            if (!file.AsSpan(0, 4).SequenceEqual("TES4"u8) || size < 18 || size > file.Length - RawFormat.RecordHeaderSize ||
+                !file.AsSpan(RawFormat.RecordHeaderSize, 6).SequenceEqual("HEDR\u000c\0"u8))
+                throw new InvalidDataException("Expected TES4 with a leading 12-byte HEDR");
+            return RawFormat.RecordHeaderSize + size;
+        }
+        int oldEnd = HeaderEnd(original), newEnd = HeaderEnd(written);
+        var result = oldEnd == newEnd ? written : new byte[checked(written.Length - newEnd + oldEnd)];
+        var stats = RawFormat.RecordHeaderSize + 10;
+        original.AsSpan(0, stats).CopyTo(result);
+        if (result != written)
+        {
+            written.AsSpan(stats, 8).CopyTo(result.AsSpan(stats));
+            written.AsSpan(newEnd).CopyTo(result.AsSpan(oldEnd));
+        }
+        original.AsSpan(stats + 8, oldEnd - stats - 8).CopyTo(result.AsSpan(stats + 8));
+        return result;
+    }
+
     /// <param name="original">The plugin as it was on disk.</param>
     /// <param name="written">The full rewrite with the edits.</param>
     /// <param name="edited">File FormIDs (as stored in the original) whose new bytes must be kept.</param>
