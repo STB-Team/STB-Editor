@@ -28,7 +28,7 @@ internal sealed class AiPlacementTest
         var window = app.RenderWindow;
         Require(doc.PendingCount == 0 && !doc.History.CanUndo && !doc.History.CanRedo, "autotest must start with a clean document");
         var active = ActivePlugin.ForNew(path, false, false, session.Game, session.Workspace.DefaultEncoding);
-        app.SetActivePlugin(active);
+        app.SetActivePlugin(null);
         try
         {
             var baseKey = session.Workspace.ParseFormReference("00000034") ?? throw new InvalidOperationException("XMarkerHeading is missing");
@@ -46,7 +46,8 @@ internal sealed class AiPlacementTest
             var historyVersion = doc.History.Version;
             var next = active.NextObjectId;
 
-            Require(!Call(app, "propose_placements", payload).IsError, "preview failed");
+            Require(Call(app, "place_objects", payload).IsError, "direct placement without a destination was accepted");
+            Require(!Call(app, "propose_placements", payload).IsError, "preview without an active file failed");
             var rejected = window.PendingProposal!;
             Require(rejected.Changes.Count == 2 && rejected.Changes.All(c => c.Object.Reference.IsNull && !scene.Objects.Contains(c.Object)), "preview objects have entered the editable scene");
             Require(window.RenderOptions!.Proposed.Count == 2, "placed objects were not marked for preview");
@@ -54,7 +55,9 @@ internal sealed class AiPlacementTest
             Require(Call(app, "propose_placements", payload).IsError && ReferenceEquals(window.PendingProposal, rejected), "a second proposal replaced the pending review");
             Require(Call(app, "place_objects", payload).IsError, "direct placement bypassed the pending review");
             Require(Call(app, "save_test_copy", new { }).IsError, "a test copy bypassed pending review");
-            window.Decide(false);
+            Require(Call(app, "reject_proposal", new { proposal = rejected.Id + 1 }).IsError && window.PendingProposal == rejected, "wrong ID discarded a preview");
+            Require(Call(app, "apply_proposal", new { proposal = rejected.Id }).IsError && window.PendingProposal == rejected, "remote Apply without destination");
+            Require(!Call(app, "reject_proposal", new { proposal = rejected.Id }).IsError, "remote Reject failed");
             Require(rejected.Status == "rejected" && rejected.Decided.Task.Result == "rejected" && window.PendingProposal is null && window.RenderOptions.Proposed.Count == 0, "reject did not discard preview");
             RequireUnchanged(app, sceneCount, version, historyVersion, next, active);
 
@@ -84,6 +87,12 @@ internal sealed class AiPlacementTest
             Require(!Call(app, "propose_placements", payload).IsError, "apply preview failed");
             var applied = window.PendingProposal!;
             window.Decide(true);
+            Require(ReferenceEquals(applied, window.PendingProposal) && !applied.Decided.Task.IsCompleted && app.ActivePlugin is null,
+                "Apply without an active file must keep the review pending");
+            RequireUnchanged(app, sceneCount, version, historyVersion, next, active);
+            app.SetActivePlugin(active);
+            Require(!Call(app, "apply_proposal", new { proposal = applied.Id }).IsError, "remote Apply failed");
+            Require(Call(app, "apply_proposal", new { proposal = applied.Id }).IsError, "repeated Apply was accepted");
             Require(applied.Status == "applied" && applied.PlacedReferences.Count == 2 && applied.PlacedReferences.Distinct().Count() == 2, "Apply did not create two different references");
             Require(doc.History.Version == historyVersion + 1 && doc.History.Entries.Count == 1 && scene.Objects.Count == sceneCount + 2, "Apply did not create exactly one undo step and two scene objects");
             var ids = applied.PlacedReferences.ToArray();
@@ -117,6 +126,13 @@ internal sealed class AiPlacementTest
             Require(doc.PendingCount == 0 && !doc.NewReferences.Any() && ids.All(id => window.ObjectOf(id) is null), "one undo did not remove the complete batch");
             doc.Redo();
             Require(ids.All(id => window.ObjectOf(id) is not null && doc.IsChanged(id)), "one redo did not restore the complete batch");
+            doc.Undo();
+
+            var reserved = new { @base = baseKey.ToString(), position = new[] { first.X, first.Y, first.Z }, object_id = 0x1000 };
+            Require(Call(app, "place_objects", new { title = "duplicate", placements = new[] { reserved, reserved } }).IsError
+                && doc.PendingCount == 0, "duplicate object IDs mutated the document");
+            Require(!Call(app, "place_objects", new { title = "reserved ID", placements = new[] { reserved } }).IsError
+                && doc.IsChanged(new FormKey(active.ModKey, 0x1000)), "failed batch leaked a reserved ID");
             doc.Undo();
 
             // Direct structured placement goes through the same commit path and is also one step.

@@ -9,13 +9,24 @@ namespace StbEditor.App.Services;
 
 /// <summary>
 /// Local MCP server (Streamable HTTP, JSON responses) on 127.0.0.1 for compatible clients.
-/// Structured edits use ordinary undo steps and never save the active plugin. Optional unrestricted C# scripts require
+/// Saving requires a separate process-scoped bearer token. Optional unrestricted C# scripts require
 /// a separate permission: their filesystem/process side effects are neither sandboxed nor undoable.
 /// Off by default (View → Settings → AI / MCP); queued calls are authorized on the UI thread.
 /// </summary>
 internal sealed class AiBridge : IDisposable
 {
     public const string Protocol = "2025-03-26";
+
+    private readonly string? _saveToken = TakeSaveToken();
+    internal bool SaveEnabled => _saveToken is not null;
+
+    private static string? TakeSaveToken()
+    {
+        const string key = "STB_EDITOR_SAVE_TOKEN";
+        var token = Environment.GetEnvironmentVariable(key);
+        Environment.SetEnvironmentVariable(key, null);
+        return token is { Length: >= 32 } && token.All(char.IsAsciiLetterOrDigit) ? token : null;
+    }
 
     /// <summary>A tool's answer: MCP content items (text, image) and whether it failed.</summary>
     public sealed record ToolResult(JsonArray Content, bool IsError = false)
@@ -125,7 +136,9 @@ internal sealed class AiBridge : IDisposable
                 switch (method)
                 {
                     case "POST":
-                        var reply = await HandleRpc(body, token);
+                        var authorized = _saveToken is not null && headers.TryGetValue("authorization", out var auth)
+                            && auth.Equals("Bearer " + _saveToken, StringComparison.Ordinal);
+                        var reply = await HandleRpc(body, token, authorized);
                         if (reply is null) await Respond(stream, 202, null, [], token);
                         else await Respond(stream, 200, "application/json", Encoding.UTF8.GetBytes(reply), token);
                         break;
@@ -192,7 +205,7 @@ internal sealed class AiBridge : IDisposable
     }
 
     /// <summary>A JSON-RPC message or batch; null when it held only notifications.</summary>
-    private async Task<string?> HandleRpc(byte[] body, CancellationToken token)
+    private async Task<string?> HandleRpc(byte[] body, CancellationToken token, bool authorized)
     {
         JsonNode? request;
         try { request = JsonNode.Parse(body); }
@@ -201,13 +214,13 @@ internal sealed class AiBridge : IDisposable
         {
             var replies = new JsonArray();
             foreach (var item in batch)
-                if (await HandleOne(item as JsonObject, token) is { } reply) replies.Add(reply);
+                if (await HandleOne(item as JsonObject, token, authorized) is { } reply) replies.Add(reply);
             return replies.Count == 0 ? null : replies.ToJsonString();
         }
-        return (await HandleOne(request as JsonObject, token))?.ToJsonString();
+        return (await HandleOne(request as JsonObject, token, authorized))?.ToJsonString();
     }
 
-    private async Task<JsonObject?> HandleOne(JsonObject? message, CancellationToken token)
+    private async Task<JsonObject?> HandleOne(JsonObject? message, CancellationToken token, bool authorized)
     {
         if (message is null) return Error(null, -32600, "invalid request");
         var id = message["id"]?.DeepClone();
@@ -234,7 +247,9 @@ internal sealed class AiBridge : IDisposable
                 var tool2 = AiTools.All.FirstOrDefault(t => t.Name == name);
                 if (tool2 is null) return Error(id, -32602, $"unknown tool {name}");
                 var arguments = message["params"]?["arguments"] is { } a ? JsonDocument.Parse(a.ToJsonString()).RootElement.Clone() : JsonDocument.Parse("{}").RootElement.Clone();
-                var result = await Run(tool2, arguments, token);
+                var result = name == "save_plugin" && !authorized
+                    ? ToolResult.Text("save_plugin requires this session's bearer token", true)
+                    : await Run(tool2, arguments, token);
                 Remember(name, result);
                 return Result(id, new JsonObject { ["content"] = result.Content, ["isError"] = result.IsError });
             default:
@@ -289,7 +304,9 @@ internal sealed class AiBridge : IDisposable
                 call.Done.TrySetResult(ToolResult.Text(denied, true));
                 continue;
             }
-            if (call.Tool.Edits && (app.RenderWindow.PendingProposal is not null || app.Saver.IsBusy || app.Saver.AwaitingConfirmation is not null
+            var blockedByProposal = app.RenderWindow.PendingProposal is not null &&
+                call.Tool.Name is not ("apply_proposal" or "reject_proposal" or "set_active_plugin");
+            if (call.Tool.Edits && (blockedByProposal || app.Saver.IsBusy || app.Saver.AwaitingConfirmation is not null
                 || app.Loader is not null || app.RenderWindow.NavmeshGenerating))
             {
                 call.Done.TrySetResult(ToolResult.Text("complete the pending proposal, save, data load or navmesh generation before editing", true));

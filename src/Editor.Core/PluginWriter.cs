@@ -340,7 +340,14 @@ public sealed class PluginWriter(Workspace workspace, RecordCatalog catalog)
                     .Where(x => x.Index >= 0)
                     .Select(x => ((uint)x.Index << 24) | (x.Key.ID & 0xFFFFFF))
                     .ToHashSet();
-                var spliced = RawSplice.Splice(File.ReadAllBytes(active.Path), File.ReadAllBytes(temp), editedIds, out var restored);
+                var original = File.ReadAllBytes(active.Path);
+                var rewritten = File.ReadAllBytes(temp);
+                // Adding only own references cannot change ONAM. Preserve the source TES4
+                // (including unknown fields) except for HEDR's count and next object ID.
+                if (created > 0 && created == document.Changes.Count && document.Drafts.Count == 0 &&
+                    document.Changes.Keys.All(document.IsNew) && document.Masters is null)
+                    rewritten = RawSplice.PreserveHeader(original, rewritten);
+                var spliced = RawSplice.Splice(original, rewritten, editedIds, out var restored);
                 File.WriteAllBytes(temp, spliced);
                 warnings.Add($"{restored} untouched record(s) kept byte for byte");
             }

@@ -16,6 +16,8 @@ internal static partial class AiTools
             : Schema(("title", "string", "name of the undo step", true), ("placements", "any", "new references in the loaded cell or exterior grid", true));
         var item = Schema(("base", "string", "placeable base record EditorID or FormID", true), ("position", "vector", "world x, y, z", true),
             ("rotation_deg", "vector", "absolute x, y, z rotations in degrees (default zero)", false), ("scale", "number", "0.01 through 10 (default 1)", false));
+        item["properties"]!["object_id"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = 0xFFFFFF,
+            ["description"] = "Optional unused local object ID allocated by an external authoring tool, without a load-order prefix" };
         item["additionalProperties"] = false;
         item["properties"]!["scale"]!["minimum"] = 0.01;
         item["properties"]!["scale"]!["maximum"] = 10;
@@ -29,7 +31,7 @@ internal static partial class AiTools
 
     private static readonly Tool[] PlacementTools =
     [
-        new("propose_placements", "Previews new objects together, tinted in the Render Window. Nothing is added to the document or allocated until the user presses Apply (one undo step). Reject discards every object. Needs an active file and a loaded cell. A pending proposal must be decided first.",
+        new("propose_placements", "Previews new objects in a loaded cell without allocating IDs or editing the document. No active file is needed for preview. If none is selected, Apply prompts the user to choose one and press Apply again (one undo step). Reject discards every object. A pending proposal must be decided first.",
             PlacementSchema(true), false, (app, args) => PlacementBatch(app, args, true)),
         new("place_objects", "Places a batch of new base-record references directly, as one undoable edit. All placements must be valid; nothing is placed if any fails. Needs an active file and a loaded cell. Use propose_placements for user review before editing.",
             PlacementSchema(false), true, (app, args) => PlacementBatch(app, args, false)),
@@ -53,13 +55,20 @@ internal static partial class AiTools
                 var label = $"placements[{items.Count}]";
                 if (entry.ValueKind != JsonValueKind.Object) throw new ArgumentException($"{label} must be an object");
                 foreach (var property in entry.EnumerateObject())
-                    if (property.Name is not ("base" or "position" or "rotation_deg" or "scale"))
+                    if (property.Name is not ("base" or "position" or "rotation_deg" or "scale" or "object_id"))
                         throw new ArgumentException($"{label}: unknown field '{property.Name}'");
                 if (Key(app, Str(entry, "base")) is not { } baseKey) throw new ArgumentException($"{label}: unknown base record");
                 var position = PlacementVector(entry, "position", null, label);
                 var rotation = PlacementVector(entry, "rotation_deg", Vector3.Zero, label) * (MathF.PI / 180);
                 var scale = PlacementNumber(entry, "scale", 1, label);
-                items.Add(new RenderWindow.PlacementItem(baseKey, position, rotation, scale));
+                uint? objectId = null;
+                if (entry.TryGetProperty("object_id", out var requested))
+                {
+                    if (requested.ValueKind != JsonValueKind.Number || !requested.TryGetUInt32(out var id) || id is 0 or > 0xFFFFFF)
+                        throw new ArgumentException($"{label}.object_id must be an unsigned 24-bit local object ID");
+                    objectId = id;
+                }
+                items.Add(new RenderWindow.PlacementItem(baseKey, position, rotation, scale, objectId));
             }
 
             if (!preview)

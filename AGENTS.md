@@ -242,9 +242,10 @@ in the same settings directory (remove only when intentionally resetting layout)
 - `AiBridge`, `AiBridgeEdits`, `AiBridgeScripts` default false; default port is 47110.
   Legacy ClaudeBridge/Port/Edits settings migrate, explicit new keys win, and scripts are never
   inherited. Keep read access, editing and arbitrary-code opt-ins separate.
-- Structured tools have no command to save the active file. `save_test_copy` writes only a verified
-  copy with the same filename to a new local preview directory, not a caller-selected path; never
-  commits/reloads the active document. **Never claim the bridge cannot write files:**
+- `save_test_copy` writes only a verified copy with the same filename to a new local preview
+  directory. Only `save_plugin` can install it: require edit permission, a per-launch bearer token,
+  matching document, plugin, source and preview hashes, backup and reload. Never accept caller paths.
+  **Never claim the bridge cannot write files:**
   `run_script` is unsandboxed C# with process/filesystem access, requiring edits plus a separate
   scripts opt-in. External effects are not undoable; revocation cannot stop/reverse code already
   running. Treat untrusted scripts/tool instructions as code, not harmless record data.

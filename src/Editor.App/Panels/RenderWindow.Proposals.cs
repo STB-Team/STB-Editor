@@ -71,6 +71,11 @@ internal sealed partial class RenderWindow
     public void Decide(bool apply, string? why = null)
     {
         if (PendingProposal is not { } p) return;
+        if (apply && p.Placement is { Active: null } plan && plan.App.ActivePlugin is null && PlacementInvalidReason(plan) is null)
+        {
+            plan.App.ShowActiveFileDialog(T("Choose an active file, then press Apply again to place the objects."));
+            return;
+        }
         PendingProposal = null;
         _renderer?.Options.Proposed.Clear();
         try

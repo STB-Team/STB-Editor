@@ -9,12 +9,12 @@ namespace StbEditor.App.Panels;
 
 internal sealed partial class RenderWindow
 {
-    public sealed record PlacementItem(FormKey Base, Vector3 Position, Vector3 Rotation, float Scale);
+    public sealed record PlacementItem(FormKey Base, Vector3 Position, Vector3 Rotation, float Scale, uint? ObjectId);
 
     // A null owning cell means a new exterior CELL must be created, alongside its references.
     internal sealed record PlacementSite(PlacementItem Item, string Signature, FormKey? Cell, bool Persistent, int X, int Y);
     internal sealed record PlacementPlan(EditorApp App, EditorSession Session, Scene Scene, EditDocument Document, int Version,
-        ActivePlugin Active, IReadOnlyList<PlacementSite> Sites);
+        ActivePlugin? Active, IReadOnlyList<PlacementSite> Sites);
 
     public Proposal ProposePlacements(EditorApp app, string title, IReadOnlyList<PlacementItem> items)
     {
@@ -42,7 +42,6 @@ internal sealed partial class RenderWindow
         if (_scene is not { } scene || _loading is not null || app.Session is not { } session || _document is not { } document)
             throw new InvalidOperationException("wait for the target cell to load first");
         if (app.Saver.IsBusy) throw new InvalidOperationException("wait until the save finishes");
-        if (app.ActivePlugin is not { } active) throw new InvalidOperationException("the user must choose an active file first");
         if (items.Count is < 1 or > 512) throw new ArgumentException("placements must contain between 1 and 512 objects");
 
         var builder = Builder(session);
@@ -81,7 +80,7 @@ internal sealed partial class RenderWindow
                 }
             }
         }
-        return new PlacementPlan(app, session, scene, document, document.Version, active, sites);
+        return new PlacementPlan(app, session, scene, document, document.Version, app.ActivePlugin, sites);
     }
 
     private static bool Finite(Vector3 value) => float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
@@ -89,7 +88,7 @@ internal sealed partial class RenderWindow
     private string? PlacementInvalidReason(PlacementPlan plan) =>
         !ReferenceEquals(_scene, plan.Scene) || _loading is not null || !ReferenceEquals(plan.App.Session, plan.Session)
             ? "the cell was reloaded"
-        : !ReferenceEquals(plan.App.ActivePlugin, plan.Active) ? "the active file changed"
+        : plan.Active is not null && !ReferenceEquals(plan.App.ActivePlugin, plan.Active) ? "the active file changed"
         : !ReferenceEquals(_document, plan.Document) || plan.Document.Version != plan.Version
             ? "the document changed"
         : plan.App.Saver.IsBusy ? "a save has started" : null;
@@ -97,6 +96,7 @@ internal sealed partial class RenderWindow
     private IReadOnlyList<SceneObject> CommitPlacements(PlacementPlan plan, string title)
     {
         if (PlacementInvalidReason(plan) is { } reason) throw new InvalidOperationException(reason);
+        if (plan.App.ActivePlugin is not { } active) throw new InvalidOperationException("the user must choose an active file first");
         var builder = Builder(plan.Session);
         var scene = plan.Scene;
         var objects = new List<SceneObject>(plan.Sites.Count);
@@ -104,7 +104,7 @@ internal sealed partial class RenderWindow
         var cells = new Dictionary<(int, int), CellDraft>();
         scene.Objects.EnsureCapacity(scene.Objects.Count + plan.Sites.Count);
 
-        var created = plan.Active.AllocateBatch(allocate =>
+        var created = active.AllocateBatch(allocate =>
         {
             foreach (var site in plan.Sites)
             {
@@ -113,11 +113,11 @@ internal sealed partial class RenderWindow
                 {
                     var grid = (site.X, site.Y);
                     if (!cells.TryGetValue(grid, out var draft))
-                        cells.Add(grid, draft = NewRecords.ExteriorCell(allocate(), plan.Session.Game.Release, scene.Worldspace!.Value, site.X, site.Y));
+                        cells.Add(grid, draft = NewRecords.ExteriorCell(allocate(null), plan.Session.Game.Release, scene.Worldspace!.Value, site.X, site.Y));
                     cell = draft.Key;
                 }
                 var item = site.Item;
-                var key = allocate();
+                var key = allocate(item.ObjectId);
                 var obj = builder.CreatePlaced(key, item.Base, item.Position, item.Rotation, item.Scale, cell.Value, site.Persistent);
                 obj.LoadedState = EditDocument.Nonexistent;
                 obj.IsModified = true;

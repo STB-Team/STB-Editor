@@ -26,11 +26,13 @@ internal static partial class AiTools
             "STBEditor", "previews", Guid.NewGuid().ToString("N"));
         var path = Path.Combine(directory, active.Name);
         var keep = false;
+        app.VerifiedPreview = null;
         Directory.CreateDirectory(directory);
         try
         {
             if (!active.IsNew) File.Copy(active.Path, path);
             var copy = active.RetargetedTo(path);
+            var sourceHash = active.IsNew ? null : FileHash(path);
             // Run on the UI thread: PluginWriter reads the live document. No background thread
             // can consume a document that changes during serialization or activate a stale copy.
             var result = new PluginWriter(session.Workspace, session.Catalog).Prepare(copy, app.Document);
@@ -41,11 +43,15 @@ internal static partial class AiTools
             if (accepted)
             {
                 File.Move(result.TempPath!, path, overwrite: !active.IsNew);
+                if (sourceHash is not null && !mastersChanged && result.Warnings.All(w => w.EndsWith(" untouched record(s) kept byte for byte", StringComparison.Ordinal)) && app.Document.PendingCount > 0)
+                    app.VerifiedPreview = new VerifiedCopy(active, app.Document, app.Document.Version, sourceHash, path, FileHash(path));
                 keep = true;
             }
             var json = new JsonObject
             {
                 ["saved"] = accepted,
+                ["source_sha256"] = sourceHash,
+                ["preview_sha256"] = app.VerifiedPreview?.Hash,
                 ["path"] = accepted ? path : null,
                 ["error"] = accepted ? null : result.Error ?? (mastersChanged && Bool(args, "allow_master_changes") != true
                     ? "masters would change; review them and explicitly opt in" : "the verified copy would lose or skip records"),

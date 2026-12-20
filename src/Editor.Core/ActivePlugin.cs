@@ -74,13 +74,21 @@ public sealed class ActivePlugin
     }
 
     /// <summary>Allocates IDs for one transaction. Failed preparation/commit leaves all IDs available again.</summary>
-    public T AllocateBatch<T>(Func<Func<FormKey>, T> create)
+    public T AllocateBatch<T>(Func<Func<uint?, FormKey>, T> create)
     {
         var next = _next;
         var allocated = new List<uint>();
-        FormKey Take()
+        FormKey Take(uint? requested)
         {
-            var key = Allocate();
+            FormKey key;
+            if (requested is { } id)
+            {
+                if (id < _floor || id > _limit || !_used.Add(id))
+                    throw new InvalidOperationException($"{Name}: object ID {id:X6} is reserved, occupied or out of range");
+                key = new FormKey(ModKey, id);
+                _next = Math.Max(_next, id + 1);
+            }
+            else key = Allocate();
             allocated.Add(key.ID);
             return key;
         }

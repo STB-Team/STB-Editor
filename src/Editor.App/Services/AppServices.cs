@@ -152,7 +152,7 @@ internal sealed class Settings
     /// <summary>Port of the AI bridge on 127.0.0.1.</summary>
     public int AiBridgePort { get; set; } = 47110;
 
-    /// <summary>Allow structured undoable edits through MCP; no plugin save tool.</summary>
+    /// <summary>Allow structured edits; installing a verified preview also requires a launch token.</summary>
     public bool AiBridgeEdits { get; set; }
 
     /// <summary>Allow unrestricted remote C# in addition to edits. Local file/process effects are not undoable.</summary>

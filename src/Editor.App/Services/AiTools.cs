@@ -16,7 +16,7 @@ using ToolResult = StbEditor.App.Services.AiBridge.ToolResult;
 namespace StbEditor.App.Services;
 
 /// <summary>
-/// Tools offered by the generic MCP bridge. Structured edits use ordinary undo steps without saving active plugins.
+/// Structured edits use ordinary undo steps. Only save_plugin installs a verified preview.
 /// run_script is separately authorized unrestricted C#: its external side effects cannot be undone.
 /// </summary>
 internal static partial class AiTools
@@ -30,7 +30,7 @@ internal static partial class AiTools
         "STB Editor is a Skyrim SE Creation Kit replacement; these tools drive the copy the user has open. World units: Skyrim units " +
         "(Z up, one cell = 4096); headings in degrees, 0 = north, clockwise; pitch in degrees, negative looks down. Records and " +
         "references are named by EditorID, FormID as the editor shows it (e.g. 0001A2B3, load-order prefixed) or 'ID:Plugin.esp'. " +
-        "Structured record/reference edits use undo steps and are NOT saved into the active file: the user reviews and saves (Ctrl+S). " +
+        "Edits stay in memory until Ctrl+S or an authenticated save_plugin call with the original and inspected preview hashes. " +
         "save_test_copy writes only an isolated copy under the editor's local preview directory. " +
         "run_script requires separate explicit permission AND edit permission: it executes unrestricted local C#, with filesystem/process " +
         "access; external side effects are NOT sandboxed or undoable. Revoking permission rejects queued scripts and record commits, " +
@@ -457,7 +457,7 @@ internal static partial class AiTools
                 });
             }),
 
-        new("proposal_status", "What the user did with a proposal (pending, applied, rejected); with wait_seconds waits for it.",
+        new("proposal_status", "Proposal state (pending, applied, rejected or failed); optionally wait for a decision.",
             Schema(("proposal", "integer", "its number (default: the last one)", false), ("wait_seconds", "number", "at most 600", false)),
             false, async (app, a) =>
             {
@@ -467,11 +467,7 @@ internal static partial class AiTools
                 if (proposal is null) return ToolResult.Text("no such proposal", true);
                 var wait = Math.Clamp(Num(a, "wait_seconds") ?? 0, 0, 600);
                 if (wait > 0 && proposal.Status == "pending") await Task.WhenAny(proposal.Decided.Task, Task.Delay(TimeSpan.FromSeconds(wait)));
-                return ToolResult.Json(new JsonObject
-                {
-                    ["proposal"] = proposal.Id, ["title"] = proposal.Title, ["status"] = proposal.Status,
-                    ["ref_ids"] = new JsonArray(proposal.PlacedReferences.Select(key => (JsonNode)key.ToString()).ToArray()),
-                });
+                return ToolResult.Json(ProposalInfo(proposal));
             }),
 
         new("get_journal", "The editor's recent log (warnings and errors first), the undo history and the newest crash report — what happened in this session.",
@@ -527,6 +523,7 @@ internal static partial class AiTools
         ..GeometryTools,
         ..NavmeshToolsMcp,
         ..PlacementTools,
+        ..ProjectTools,
         ..TestCopyTools,
     ];
     }
@@ -561,6 +558,10 @@ internal static partial class AiTools
         {
             ["editor"] = typeof(AiTools).Assembly.GetName().Version?.ToString(),
             ["loaded"] = session is not null,
+            ["loading"] = app.Loader is not null,
+            ["pending_proposal"] = window.PendingProposal?.Id,
+            ["save_authorized_session"] = app.Bridge.SaveEnabled && app.Settings.AiBridgeEdits,
+            ["mo2_profile"] = session?.Game.Mo2?.ProfileName,
             ["plugins"] = session?.Workspace.Plugins.Count,
             ["active_file"] = app.ActivePlugin?.Name,
             ["unsaved_changes"] = app.Document.PendingCount,

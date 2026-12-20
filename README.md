@@ -28,7 +28,8 @@ that every Creation Kit or xEdit operation has an equivalent.
 
 **AI / MCP:** a compatible HTTP MCP client can access the open, unsaved session: screenshots, camera,
 FormKeys, measured object bounds and collision/terrain queries, navmesh inspection and generation,
-batch placement with Undo or reviewed proposals, and verified isolated test copies. The bridge is off
+project and active-plugin selection, batch placement, proposal decisions and verified test copies.
+Installing an inspected copy requires a separate launch token and creates a backup. The bridge is off
 by default; direct edits and **UNSANDBOXED C# scripts** have separate permissions. External script effects
 are not undoable. This is a ready-made local interface, not a model-exclusive capability: a coding agent
 with a shell and source access can build alternative IPC or a harness. Claude Code is only an optional,
