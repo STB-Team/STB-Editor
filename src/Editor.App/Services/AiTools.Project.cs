@@ -1,9 +1,7 @@
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using StbEditor.Core;
 using StbEditor.Data;
-using ToolResult = StbEditor.App.Services.AiBridge.ToolResult;
 
 namespace StbEditor.App.Services;
 
@@ -47,12 +45,6 @@ internal static partial class AiTools
         return Ok(Status(app));
     }
 
-    private static string FileHash(string path)
-    {
-        using var stream = File.OpenRead(path);
-        return Convert.ToHexString(SHA256.HashData(stream));
-    }
-
     private static Task<ToolResult> SetActive(EditorApp app, JsonElement args)
     {
         if (app.Session is not { } session || app.RenderWindow.IsLoading) return Fail("wait for the project and scene to load");
@@ -63,9 +55,8 @@ internal static partial class AiTools
         if (app.Document.PendingCount != 0 || app.Document.History.CanRedo || app.ActivePlugin is { IsNew: true } ||
             app.RenderWindow.PendingProposal is { } pending && (pending.Placement is not { Active: null } || app.ActivePlugin is not null))
             return Fail("cannot change the destination of pending work");
-        var active = ActivePlugin.ForExisting(plugin, session.Game);
-        var hash = FileHash(active.Path);
-        app.SetActivePlugin(active);
+        var hash = app.SelectActivePlugin(plugin, protect: true);
+        var active = app.ActivePlugin!;
         return Ok(new JsonObject { ["active_file"] = active.Name, ["path"] = active.Path, ["source_sha256"] = hash,
             ["next_object_id"] = active.NextObjectId.ToString("X6") });
     }
@@ -88,43 +79,56 @@ internal static partial class AiTools
         ["ref_ids"] = new JsonArray(proposal.PlacedReferences.Select(key => (JsonNode)key.ToString()).ToArray()),
     };
 
-    internal sealed record VerifiedCopy(ActivePlugin Active, EditDocument Document, int Version, string SourceHash, string Path, string Hash);
-
-    private static Task<ToolResult> SavePlugin(EditorApp app, JsonElement args)
+    private static async Task<ToolResult> SavePlugin(EditorApp app, JsonElement args)
     {
-        if (app.Session is not { } session || app.ActivePlugin is not { IsNew: false } active || app.RenderWindow.IsLoading ||
-            app.Document.PendingCount == 0 || app.VerifiedPreview is not { } copy || copy.Active != active || copy.Document != app.Document ||
-            copy.Version != app.Document.Version || !active.Name.Equals(Str(args, "plugin"), StringComparison.OrdinalIgnoreCase) ||
-            !copy.SourceHash.Equals(Str(args, "source_sha256"), StringComparison.OrdinalIgnoreCase) ||
-            !copy.Hash.Equals(Str(args, "preview_sha256"), StringComparison.OrdinalIgnoreCase))
-            return Fail("active plugin, document or hashes do not match a verified preview; inspect a fresh save_test_copy");
-        if (!session.Workspace.Active.Any(p => p.IsLoaded && p.Location.Path.Equals(active.Path, StringComparison.OrdinalIgnoreCase)) ||
-            FileHash(active.Path) != copy.SourceHash) return Fail("the source changed or is not in the loaded profile");
+        if (app.Session is not { } session || app.ActivePlugin is not { IsNew: false } active || app.RenderWindow.IsLoading)
+            return SaveOutcome(new(false, false, null, null, null, "select an existing active plugin in a loaded project"),
+                "not_started");
 
-        var temp = active.Path + $".{Guid.NewGuid():N}.stbsave";
-        var backup = Path.Combine(AppPaths.BackupFolder, active.Name, Guid.NewGuid().ToString("N"), active.Name);
+        Panels.RenderWindow.ViewState? view = null;
+        ProtectedInstallResult install;
         try
         {
-            File.Copy(copy.Path, temp);
-            if (FileHash(temp) != copy.Hash) return Fail("the preview file was modified");
-            Directory.CreateDirectory(Path.GetDirectoryName(backup)!);
-            File.Copy(active.Path, backup);
-            if (FileHash(backup) != copy.SourceHash) return Fail("source changed while backing up");
-            var view = app.RenderWindow.CaptureView();
-            var game = session.Game;
-            app.CloseSession();
-            try
-            {
-                using var original = File.Open(active.Path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-                if (Convert.ToHexString(SHA256.HashData(original)) != copy.SourceHash)
-                    return Fail("source changed before replacement; verified changes remain in " + copy.Path);
-                File.Replace(temp, active.Path, null);
-                if (FileHash(active.Path) != copy.Hash) throw new IOException($"saved file differs from preview; backup: {backup}");
-                Log.Info($"MCP saved {active.Path}; backup: {backup}");
-            }
-            finally { app.AfterSave(game, view, active.Path); }
-            return Ok(new JsonObject { ["saved"] = true, ["path"] = active.Path, ["backup"] = backup, ["sha256"] = copy.Hash, ["reloading"] = true });
+            using var guard = app.GuardInstallation(active);
+            install = app.ProtectedSaves.Install(session.Workspace, active, app.Document, Str(args, "plugin"),
+                Str(args, "source_sha256"), Str(args, "preview_sha256"), () =>
+                {
+                    app.VerifyTarget(active);
+                    view = app.RenderWindow.CaptureView();
+                    app.ReleaseWorkspace();
+                });
         }
-        finally { File.Delete(temp); }
+        catch (InvalidOperationException ex)
+        {
+            return SaveOutcome(new(false, false, active.Path, null, null, ex.Message), "not_started");
+        }
+        if (!install.WorkspaceReleased || app.Session is not null)
+            return SaveOutcome(install, "not_started");
+
+        if (install.Installed) Log.Info($"automation saved {install.Path}; backup: {install.Backup}");
+        var reload = app.AfterSave(session.Game, view, install.Path!, install.Installed, install.Sha256, install);
+        // Existing MCP clients get the immediate acknowledgement and poll the editor as before.
+        // Live retains the job and its disk outcome until PollLoader reports the actual reload.
+        if (!app.Bridge.Executor.IsPipe && !reload.IsCompleted) return SaveOutcome(install, "pending");
+        var reloadError = await reload.ConfigureAwait(false);
+        return SaveOutcome(install, reloadError is null ? "succeeded" : "failed", reloadError);
+    }
+
+    private static ToolResult SaveOutcome(ProtectedInstallResult install, string reloadState, string? reloadError = null)
+    {
+        var error = install.Error ?? reloadError;
+        return new ToolResult(new JsonObject
+        {
+            ["installed"] = install.Installed,
+            ["saved"] = install.Installed,
+            ["path"] = install.Path,
+            ["backup"] = install.Backup,
+            ["sha256"] = install.Sha256,
+            ["reload_state"] = reloadState,
+            ["reloading"] = reloadState == "pending",
+            ["reload_error"] = reloadError,
+            ["error"] = error,
+        }, Message: error, IsError: error is not null,
+            Code: error is null ? null : install.Installed && reloadError is not null ? "reload_failed" : "operation_failed");
     }
 }

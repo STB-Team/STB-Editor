@@ -42,9 +42,9 @@ internal sealed partial class RenderWindow
         var version = document.Version;
         var nextProposal = _nextProposal;
         if (!GenerateNavmesh(app, settings)) return false;
+        var authorize = app.Bridge.Executor.CommitGuard();
         _navGenCommitGuard = editor =>
         {
-            if (AiBridge.PermissionError(editor.Settings, true) is { } denied) return denied;
             if (AiNavmeshSceneError(editor, true) is { } error) return error;
             if (editor.Session != session || editor.ActivePlugin != active || _document != document)
                 return "the editing session or active file changed while generation was running";
@@ -52,7 +52,7 @@ internal sealed partial class RenderWindow
             // including a proposal that was displayed and rejected while it was collecting geometry.
             if (document.Version != version || _nextProposal != nextProposal)
                 return "the document or proposal changed while generation was running; generate again";
-            return null;
+            return authorize(editor);
         };
         return true;
     }

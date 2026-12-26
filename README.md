@@ -7,13 +7,14 @@ Supports ESP / ESM / ESL plugins and header versions 1.70 and 1.71 (including SE
 Launching through MO2 is optional: the editor reads its profile directly and saves plugins into mod folders.
 
 - [Developer guide](docs/DEVELOPING.md): building, architecture, checks and adding features.
+- [Live CLI guide](docs/DEVELOPING.md#live-automation): syntax, permissions, diagnostics and recovery.
 - [Rendering guide](docs/RENDERING.md): shaders, effects, particles and approximations.
-- [AI / MCP guide](docs/AI-BRIDGE.md): optional access to the live editor session.
+- [AI / MCP guide](docs/AI-BRIDGE.md): optional HTTP access to the live editor session.
 - [Agent instructions](AGENTS.md).
 
 ## Current capabilities
 
-Current version: **0.77.4** (workspace shell, alias scripts, collision fixes and AI/MCP).
+Current version: **0.78.0** (Live automation, Headless file sessions and optional MCP).
 These are implemented capabilities, not a claim that all game data has been exhaustively tested or
 that every Creation Kit or xEdit operation has an equivalent.
 
@@ -26,15 +27,20 @@ that every Creation Kit or xEdit operation has an equivalent.
 | World editing | New cells and worldspaces, existing header properties, height and texture brushes, vertex colors, heightmaps and region boundaries |
 | Navmesh | Display, selection, movement, deletion, triangle creation, flags, Finalize (doors, links and NAVI), per-cell generation |
 
-**AI / MCP:** a compatible HTTP MCP client can access the open, unsaved session: screenshots, camera,
-FormKeys, measured object bounds and collision/terrain queries, navmesh inspection and generation,
-project and active-plugin selection, batch placement, proposal decisions and verified test copies.
-Installing an inspected copy requires a separate launch token and creates a backup. The bridge is off
-by default; direct edits and **UNSANDBOXED C# scripts** have separate permissions. External script effects
-are not undoable. This is a ready-made local interface, not a model-exclusive capability: a coding agent
-with a shell and source access can build alternative IPC or a harness. Claude Code is only an optional,
-collapsed launcher in the AI / MCP window, not a requirement for other clients. See the
-[connection and security guide](docs/AI-BRIDGE.md).
+**Live automation:** the bundled `stbedit-cli live` connects to the open editor over a local Windows
+named pipe. It sees unsaved work and provides command discovery, job tracking, screenshots,
+FormKeys, collision/terrain queries, navmesh tools, proposal review and verified test copies.
+Live is off by default. Local edits require a separate opt-in, and installing an inspected copy also
+requires explicit launch authorization and creates a backup. Live never executes arbitrary source code.
+
+**Headless:** `stbedit-cli headless session --game PATH` reads saved records, cells and navigation
+without a window. It does not see pending GUI edits. Separate launch grants enable checked
+placement batches and verified saving. See [file sessions](docs/AI-BRIDGE.md#headless-file-sessions).
+
+**Optional HTTP MCP:** existing MCP clients can connect to the same editor session with a separate
+opt-in. Claude Code is an optional launcher, not a requirement. Leave **unsandboxed C# scripting** off
+unless you intend to run fully trusted code: it is a separate MCP permission, and external script
+effects are not undoable. See the [MCP guide](docs/AI-BRIDGE.md).
 
 ### Current limitations
 
@@ -50,19 +56,41 @@ collapsed launcher in the AI / MCP window, not a requirement for other clients. 
 - No general NIF editor, SKSE live-link or built-in LOD/local-map generator. Use external LOD tools
   such as xLODGen, TexGen and DynDOLOD; Skyrim renders its local map itself.
 - Framework inspection covers SPID, KID, BOS, FLM, DESC, SRD, OAR and DAR, not IED or SkyPatcher/CDF.
-- MCP has no dedicated full-plugin checker or proposals for arbitrary field edits. Geometry queries
-  cover the loaded scene and decoded collision only, not the game's live physics.
+- Live needs the graphical editor; it is not unattended headless editing or a live link to Skyrim.
+  Neither Live nor MCP is a full-plugin checker or offers proposals for arbitrary field edits.
+  Geometry queries cover the loaded scene, decoded Havok and terrain, with explicit render fallback
+  where requested, not the game's physics.
 
 ## Download
 
 Get `STBEditor-<version>.zip` from [Releases](https://github.com/STB-Team/STB-Editor/releases/latest),
 extract it anywhere (for example `<game>\STB Editor\`) and run `STBEditor.exe`.
-The top level contains `STBEditor.exe`, `README.txt`, an `app` subfolder holding all dependencies,
-and an empty `fonts` folder for your own `.ttf` / `.otf` files.
-Keep `app` beside the executable. For updates, preserve your `fonts` folder and replace the application
-files rather than merging old and new dependencies; settings remain in `%LOCALAPPDATA%\STBEditor`.
-No separate .NET installation is required. You may register the top-level executable in MO2, but the
-editor can read the MO2 profile without being launched through MO2.
+The top level contains `STBEditor.exe`, `README.txt`, `app` (GUI dependencies), and `fonts` for your
+own `.ttf` / `.otf` files. Packages built from this checkout also include `cli` (`stbedit-cli.exe` and
+its own dependencies); older releases do not include Live. Keep `app` next to `STBEditor.exe` and
+keep the `cli` folder intact. For updates, preserve `fonts` and
+replace the application files rather than merging old and new dependencies; settings remain in
+`%LOCALAPPDATA%\STBEditor`. No separate .NET installation is required for either executable.
+You may register the top-level editor executable in MO2, but it can read the profile without MO2 launch.
+
+### Connect with the Live CLI
+
+In the open editor, go to **View → AI / MCP → Local API (Named Pipes)** and turn on
+**Allow local inspection and proposals**. Leave local edits and HTTP MCP off for inspection.
+From the extracted `STB Editor` folder:
+
+```powershell
+.\cli\stbedit-cli.exe live sessions
+.\cli\stbedit-cli.exe live wait
+.\cli\stbedit-cli.exe live commands --search screenshot
+.\cli\stbedit-cli.exe live --help
+```
+
+If multiple sessions match, identify the intended editor by PID and pass `--instance <id>` with the
+Live command. Use `--exe <path>` for an editor outside the CLI's folder or its parent. Attach does not
+launch an editor or fall back to MCP. Enable Live only for trusted local programs; local inspection
+can see unsaved work and use the viewport. For JSON Lines, save verification and timeout recovery,
+see the [Live CLI guide](docs/DEVELOPING.md#live-automation).
 
 ## Build and run
 

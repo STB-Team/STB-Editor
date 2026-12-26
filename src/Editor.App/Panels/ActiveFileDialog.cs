@@ -141,8 +141,12 @@ internal sealed class ActiveFileDialog
         ImGui.SameLine();
         if (_app.ActivePlugin is not null && ImGui.Button(T("No active file"), new Vector2(buttonWidth, 0)))
         {
-            _app.SetActivePlugin(null);
-            Close();
+            try
+            {
+                _app.SetActivePlugin(null);
+                Close();
+            }
+            catch (InvalidOperationException ex) { _error = ex.Message; }
         }
         ImGui.SameLine();
         if (ImGui.Button(T("Cancel"), new Vector2(buttonWidth * 0.7f, 0))) Close();
@@ -156,7 +160,6 @@ internal sealed class ActiveFileDialog
     {
         try
         {
-            ActivePlugin active;
             if (_mode == 1)
             {
                 var name = _newName.Trim();
@@ -167,15 +170,13 @@ internal sealed class ActiveFileDialog
 
                 var path = Path.Combine(NewPluginFolder(game), name);
                 if (File.Exists(path)) throw new InvalidOperationException($"{path} already exists");
-                active = ActivePlugin.ForNew(path, _newLight && game.SupportsLightPlugins, _newMaster, game, session.Workspace.DefaultEncoding);
+                _app.SetActivePlugin(ActivePlugin.ForNew(path, _newLight && game.SupportsLightPlugins, _newMaster, game, session.Workspace.DefaultEncoding));
             }
             else
             {
                 if (_chosen is null) throw new InvalidOperationException("choose a plugin");
-                active = ActivePlugin.ForExisting(_chosen, game);
+                _app.SelectActivePlugin(_chosen);
             }
-
-            _app.SetActivePlugin(active);
             Close();
             if (_saveAfterChoose) _app.Save();
         }
@@ -250,7 +251,6 @@ internal sealed class ActiveFileDialog
         if (ImGui.BeginPopupModal(ErrorId, ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.AlwaysAutoResize))
         {
             ImGui.TextColored(Theme.Error, saver.LastError ?? "");
-            ImGui.TextColored(Theme.TextDim, T("Nothing was written; your plugin is unchanged."));
             if (ImGui.Button("OK")) { saver.ClearError(); ImGui.CloseCurrentPopup(); }
             ImGui.EndPopup();
         }

@@ -1,48 +1,53 @@
+using System.Security.Cryptography;
 using StbEditor.Core;
 
 namespace StbEditor.App.Services;
 
 /// <summary>
-/// Save in three steps: prepare (background: write + verify a temp file), confirm when new
+/// Save in three steps: prepare (write + verify a temp file), confirm when new
 /// masters are needed or the writer would change untouched records, commit (close the session's
 /// file handles, back up, swap the file in, reload with the same view).
 /// </summary>
 internal sealed class SaveController
 {
-    private Task<SaveResult>? _preparing;
+    private sealed record Attempt(ActivePlugin Active, EditDocument Document, int Version);
+    private SaveResult? _prepared;
+    private Attempt? _attempt;
     private readonly HashSet<string> _lossyConfirmed = new(StringComparer.OrdinalIgnoreCase);
 
     public SaveResult? AwaitingConfirmation { get; private set; }
     public string? LastError { get; private set; }
-    public bool IsBusy => _preparing is not null;
+    public bool IsBusy => _prepared is not null;
 
     public void Start(EditorApp app, ActivePlugin active)
     {
-        if (_preparing is not null || app.Session is not { } session) return;
+        if (IsBusy || AwaitingConfirmation is not null || app.Session is not { } session) return;
 
-        LastError = null;
+        ClearError();
+        try { app.VerifyTarget(active); }
+        catch (InvalidOperationException ex) { ReportError(ex.Message); return; }
         var writer = new PluginWriter(session.Workspace, session.Catalog);
         var document = app.Document;
+        _attempt = new Attempt(active, document, document.Version);
         Log.Info($"saving {document.ChangedCount} reference change(s) and {document.Drafts.Count} record edit(s) (new, changed, removed) into {active.Path}");
-        _preparing = Task.Run(() => writer.Prepare(active, document));
+        // The writer uses the live document and overlay handles. Do not share either with a
+        // background preparation while the owner can still mutate or close them.
+        try { _prepared = writer.Prepare(active, document); }
+        catch (Exception ex) { _prepared = new SaveResult { TargetPath = active.Path, Error = ex.Message }; }
     }
 
     /// <summary>Called every frame; finishes a save whose preparation completed.</summary>
     public void Poll(EditorApp app)
     {
-        if (_preparing is null || !_preparing.IsCompleted) return;
-
-        var result = _preparing.IsCompletedSuccessfully
-            ? _preparing.Result
-            : new SaveResult { TargetPath = "", Error = _preparing.Exception?.GetBaseException().Message };
-        _preparing = null;
+        if (_prepared is not { } result) return;
+        _prepared = null;
 
         foreach (var warning in result.Warnings) Log.Warn($"save: {warning}");
 
         if (!result.Success)
         {
-            LastError = result.Error;
-            Log.Error($"save failed: {result.Error}");
+            _attempt = null;
+            ReportError(result.Error ?? "save preparation failed");
             return;
         }
 
@@ -59,12 +64,17 @@ internal sealed class SaveController
     public void Confirm(EditorApp app)
     {
         if (AwaitingConfirmation is not { } result) return;
-        if (result.LossyRecords.Count > 0) _lossyConfirmed.Add(result.TargetPath);
         AwaitingConfirmation = null;
         Commit(app, result);
     }
 
     public void ClearError() => LastError = null;
+
+    internal void ReportError(string error)
+    {
+        LastError = error;
+        Log.Error($"save failed: {error}");
+    }
 
     public void Cancel()
     {
@@ -73,39 +83,70 @@ internal sealed class SaveController
             try { File.Delete(temp); } catch { }
         }
         AwaitingConfirmation = null;
+        _attempt = null;
     }
 
-    private static void Commit(EditorApp app, SaveResult result)
+    private void Commit(EditorApp app, SaveResult result)
     {
+        var attempt = _attempt!;
+        _attempt = null;
+        if (!ReferenceEquals(attempt.Document, app.Document) || attempt.Version != app.Document.Version ||
+            !ReferenceEquals(attempt.Active, app.ActivePlugin) || app.Session is not { } session)
+        {
+            try { File.Delete(result.TempPath!); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            ReportError("the document changed while preparing the save; save again");
+            return;
+        }
+
         var view = app.RenderWindow.CaptureView();
-        var game = app.Session!.Game;
-
-        // The workspace keeps every plugin open (Mutagen overlays): close them before replacing.
-        app.CloseSession();
-
+        var released = false;
+        var installed = false;
+        string? hash = null;
         try
         {
-            if (File.Exists(result.TargetPath))
+            hash = Hash(result.TempPath!);
+            using var guard = app.GuardInstallation(attempt.Active);
+            if (!attempt.Active.IsNew)
             {
                 var backup = Backup(result.TargetPath);
                 Log.Info($"backup: {backup}");
             }
 
-            File.Move(result.TempPath!, result.TargetPath, overwrite: true);
+            // Close the overlay handles before replacing, but retain ownership and unsaved edits.
+            app.ReleaseWorkspace();
+            released = true;
+            app.VerifyTarget(attempt.Active);
+            if (attempt.Active.IsNew) File.Move(result.TempPath!, result.TargetPath);
+            else File.Replace(result.TempPath!, result.TargetPath, null);
+            installed = true;
+            if (result.LossyRecords.Count > 0) _lossyConfirmed.Add(result.TargetPath);
             Log.Info($"saved {result.TargetPath}: {result.Overridden} changed, {result.Created} new, {result.Disabled} disabled, {result.Removed} removed");
-            // Quests that start with the game need the plugin's SEQ file (as the CK writes it on save).
-            try
-            {
-                if (StbEditor.Data.Raw.SeqFile.Write(result.TargetPath) is { } seq) Log.Info($"SEQ: {seq.Path} ({seq.Count} start-game quest(s))");
-            }
-            catch (Exception ex) { Log.Warn($"SEQ file not written: {ex.Message}"); }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            Log.Error($"could not replace {result.TargetPath}: {ex.Message} (the new file is {result.TempPath})");
+            ReportError($"could not replace {result.TargetPath}: {ex.Message} (prepared file: {result.TempPath})");
         }
 
-        app.AfterSave(game, view, result.TargetPath);
+        if (released)
+        {
+            _ = app.AfterSave(session.Game, view, result.TargetPath, installed, hash);
+            if (installed)
+            {
+                // Quests that start with the game need the plugin's SEQ file (as the CK writes it on save).
+                try
+                {
+                    app.VerifyTarget(attempt.Active);
+                    if (StbEditor.Data.Raw.SeqFile.Write(result.TargetPath) is { } seq) Log.Info($"SEQ: {seq.Path} ({seq.Count} start-game quest(s))");
+                }
+                catch (Exception ex) { Log.Warn($"SEQ file not written: {ex.Message}"); }
+            }
+        }
+    }
+
+    internal static string Hash(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(stream));
     }
 
     /// <summary>Copies the plugin to %LOCALAPPDATA%\STBEditor\backups\&lt;plugin&gt;\, keeping the last 30.</summary>

@@ -49,18 +49,7 @@ internal sealed class ClaudeChat
             ? "You are working inside STB Editor (a Skyrim Creation Kit replacement) through the stb-editor tools, with the user watching the editor. "
               + "Start with get_status; look with screenshot; for changes the user should check, prefer propose_changes. Answer in the user's language.\n\n" + text
             : text;
-        var start = new ProcessStartInfo(cli)
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            WorkingDirectory = Path.GetTempPath(),
-            StandardOutputEncoding = System.Text.Encoding.UTF8,
-        };
-        foreach (var arg in new[] { "-p", prompt, "--output-format", "stream-json", "--verbose", "--mcp-config", config, "--strict-mcp-config", "--allowedTools", "mcp__stb-editor" })
-            start.ArgumentList.Add(arg);
-        if (_session is { } id) { start.ArgumentList.Add("--resume"); start.ArgumentList.Add(id); }
+        var start = LaunchOptions(cli, config, prompt, _session);
         try
         {
             _process = Process.Start(start);
@@ -77,6 +66,22 @@ internal sealed class ClaudeChat
         catch (Exception e) { Error = e.Message; }
     }
 
+    internal static ProcessStartInfo LaunchOptions(string cli, string config, string prompt, string? session)
+    {
+        var start = new ProcessStartInfo(cli)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = Path.GetTempPath(),
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
+        };
+        foreach (var arg in new[] { "-p", prompt, "--output-format", "stream-json", "--verbose", "--mcp-config", config, "--strict-mcp-config", "--allowedTools", "mcp__stb-editor" })
+            start.ArgumentList.Add(arg);
+        if (session is { } id) { start.ArgumentList.Add("--resume"); start.ArgumentList.Add(id); }
+        return start;
+    }
     public void Stop()
     {
         try { if (Running) _process!.Kill(entireProcessTree: true); } catch { }

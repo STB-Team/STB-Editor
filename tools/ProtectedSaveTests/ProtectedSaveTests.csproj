@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Editor.Core/Editor.Core.csproj" />
+    <ProjectReference Include="../../src/Editor.Automation/Editor.Automation.csproj" />
+  </ItemGroup>
+</Project>

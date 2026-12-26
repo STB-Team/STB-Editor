@@ -14,6 +14,7 @@ public sealed class PluginInfo
     public int LoadIndex { get; internal set; } = -1;
 
     public PluginHeader? Header { get; internal set; }
+    public FileStamp? LoadedStamp { get; internal set; }
     public PluginStringEncoding StringEncoding { get; internal set; }
 
     /// <summary>Holds both UTF-8 and code-page strings.</summary>

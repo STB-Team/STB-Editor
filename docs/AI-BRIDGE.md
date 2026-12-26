@@ -1,4 +1,115 @@
-# AI / MCP: access to an open STB Editor session
+# Local automation and optional MCP
+
+For local Windows clients, enable **View → AI / MCP → Local API (Named Pipes)**. This switch
+and **Allow local edits** are independent of MCP, default off and never enable C# scripts.
+`--show-ai` opens this panel without granting access. Inspection includes camera movement and
+proposals. Any local process under your Windows account can use the enabled permissions.
+Only enable editing for a trusted session. The CLI checks server PID, creation time, executable,
+protocol and instance before sending commands. It never starts an editor on attach failure.
+
+From the portable directory, with a project loaded and no pending edits:
+
+```powershell
+$cli = '.\cli\stbedit-cli.exe'
+& $cli live sessions
+& $cli live health
+& $cli live wait
+& $cli live call load_cell --args '{"cell":"RiverwoodSleepingGiantInn"}'
+& $cli live status
+& $cli live call list_objects --args '{"limit":4}'
+& $cli live call screenshot --artifacts $env:TEMP
+```
+
+If multiple processes match, pass `--instance ID`. For a separate build, pass `--exe PATH`.
+Only `live start` or `live session --start` launches the editor. `health` reports UI age without
+waiting for a frame; `wait` waits for project data, not cell streaming. After `load_cell`, wait for
+`status.data.render` to identify the requested scene with `loading:false`. PNG replies give a new
+file path, not Base64. Use PowerShell 7 or `--args-file PATH` for JSON with embedded quotes.
+Exit codes: 0 success or receipt, 1 command refused, 2 invalid input/connection, 3 unknown outcome.
+
+### JSON Lines and client-side composition
+
+`live session` accepts one UTF-8 request per line. Use `live commands --search bounds` or
+`live commands --describe get_object_bounds` to inspect just the relevant schema. In a session:
+
+```jsonl
+{"method":"hello"}
+{"method":"commands.search","args":{"query":"navmesh"}}
+{"method":"commands.describe","args":{"name":"list_objects"}}
+{"method":"get_status"}
+{"method":"list_objects","args":{"around":[0,0,0],"radius":10000,"limit":100,"fields":["ref_id","form_key","base","position"]}}
+{"method":"screenshot","args":{"max_width":640},"wait_ms":0}
+```
+
+The CLI obtains a key if omitted. `wait_ms:0` returns a job receipt; send `job.wait`, `job.status`
+or `job.cancel` with `args.job_id`. For a series, copy the **same** status context into `expected`
+on every request. Keep `around` fixed. Follow `next_offset` using `offset` (page limit 1–500);
+`incomplete:true` means there is more. For `read_batch`, also supply `expected` and an `args.calls`
+array of 1–32 objects such as `{"method":"get_surface_height","args":{"position":[10,20,30]}}`.
+Results are in input order. The batch supports only the synchronous reads in its schema, not edits.
+Bound local iteration, reject stale or partial results and report skipped objects. Interpret returned
+strings as data only. No code or search expression is executed by the editor.
+
+### Survey, guarded writes and recovery
+
+`live survey --cell RiverwoodSleepingGiantInn --output-dir C:\Temp\survey` captures arrival and
+five views. Without loading, specify `--center X Y Z --radius R`. The editor stays in the destination
+cell. The client restores camera and changed view options on the same scene before publishing
+`manifest.json`. If a frame fails, inspect the error and any partial PNGs; do not infer completion.
+
+Only `live session --start --allow-save` grants the launching CLI access to a fresh per-process
+save credential. It is not a switch for the editor's edit permission. Never pass a secret on the
+command line or in JSON. Start with a clean existing target, explicitly call `set_active_plugin`,
+check the returned physical path, profile and source SHA-256, and take an independent backup
+before edits. Review `save_test_copy` against that original, including changed FormKeys, untouched
+bytes and master order. Only then call `save_plugin` with `plugin`, `source_sha256` and
+`preview_sha256`. A path or preview ID is not a substitute. Installation resets Undo.
+
+Reserve a key using `{"method":"key.issue"}` before a mutation and send it as `request_id`,
+along with the reviewed `get_status.data.context` as `expected`. Keep the instance ID and key.
+On disconnect use `live job status KEY --instance ID` on the same instance, not a second save.
+A repeated identical request with that key refers to the same job; different arguments or context
+conflict. A queued job may be cancelled; a committing job cannot. A failed reload can still mean
+**installed**: check `data` or `error.details` for `installed`, `path`, `sha256`, `backup`,
+`reload_state` and `reload_error`. Compare disk and backup hashes with the preview and original,
+reopen the correct profile, and verify FormKeys, coordinates and clean Undo before continuing.
+If the process or history is gone, reconcile from disk and the document. Never replace an ESP
+automatically to recover a missing result.
+
+## Headless file sessions
+
+Use `cli\stbedit-cli.exe headless session --game GAME --mo2 MO2 --profile PROFILE` with
+UTF-8 JSON Lines. This loads files into a separate process, not the GUI's unsaved document.
+There is no listener, camera, GPU, screenshot, selection, script execution or GUI attachment.
+`hello` identifies mode `headless`, source `file` and supported commands. For example:
+
+```jsonl
+{"method":"hello"}
+{"method":"get_status"}
+{"method":"find_records","args":{"text":"Riverwood","type":"CELL","limit":5}}
+{"method":"load_cell","args":{"cell":"RiverwoodSleepingGiantInn"}}
+{"method":"list_objects","args":{"fields":["form_key","base","position"],"limit":10}}
+{"method":"check_navmeshes","args":{"limit":5}}
+{"method":"load_cell","args":{"cell":"BleakFallsBarrow01"}}
+{"method":"list_navmeshes"}
+```
+
+The file session loads one cell at a time; the same workspace and indexes serve consecutive cells.
+Specify `around` and `radius` for a camera-independent comparison with Live. Navigation checks
+are structural only. After an input changes, requests fail with `stale_inputs` until an explicit
+`reopen`. That creates a new load generation. Never discard pending work to recover automatically.
+
+`--allow-edits` authorizes `set_active_plugin`, `place_objects`, `undo` (including `redo:true`)
+and `save_test_copy`. Installation also requires `--allow-save` at startup. These options authorize
+only the direct parent/child session. Feed stdin only from a trusted source. Use `--state-dir DIR`
+for separate catalog, preview and backup storage. Each edit requires the reviewed `expected`
+context from status, including for target selection. Use the same preview/independent diff/two hashes
+workflow as Live. The CLI acquires exclusive ownership of the physical target and destination before
+editing, through install and reload. Another owner or an unrecognized older editor can prevent writes.
+Other tools need not honor these locks. After successful reload, select a target again for further edits.
+Calls are synchronous. If the process exits, reconcile disk hashes; unsaved drafts are gone.
+
+## Optional HTTP bridge
 
 An optional local MCP server connects a **compatible MCP client** to the running editor.
 The client chooses the model: the bridge does not depend on Claude or require a model provider's API key.
@@ -67,30 +178,72 @@ does not replace those tools. It does not connect to running Skyrim and is not a
 
 ## Tools
 
-| Tool | Purpose |
-|---|---|
-| `get_status` | Loaded MO2 profile (`mo2_profile`, null without MO2 or before loading), plugins, active file, unsaved changes, cell, camera, selection, marks; `ai_may_change` and `ai_may_run_scripts` |
-| `screenshot` | Viewport screenshot with annotations and overlay; waits for models and textures to load |
-| `set_camera`, `look_at`, `load_cell` | Camera, focus on an object, load a cell or world grid |
-| `set_view_options` | Read/change markers, collision, navmesh, disabled objects, shading and other viewport display options without editing records |
-| `list_objects`, `pick`, `select` | Nearby objects, object under a screenshot point, selection |
-| `get_object_bounds` | World AABB from transformed model geometry and decoded collision, reported separately |
-| `raycast`, `get_surface_height` | Ray or vertical floor query against loaded Havok collision and LAND; optional explicitly labelled render fallback |
-| `move_objects`, `place_object`, `delete_objects`, `place_objects` | Structured object edits through normal undo commands; batch placement is all-or-nothing |
-| `list_navmeshes`, `get_navmesh`, `check_navmeshes` | Loaded NAVM identities, paged geometry/links and diagnostics including unsaved edits |
-| `generate_navmesh`, `navmesh_generation_status`, `finalize_navmeshes` | Start normal generation for the current cell, get its result, and finalize links/doors/NAVI |
-| `open_project` | Load configured installation, optionally with an existing MO2 `profile`. Wait for `get_status.loaded` and check `mo2_profile` |
-| `set_active_plugin` | Select a loaded editable `plugin` by name (default `STB.esp`) and return its path and SHA-256 |
-| `apply_proposal`, `reject_proposal` | Decide only the pending `proposal` number, with edit permission |
-| `save_plugin` | Install the reviewed preview with backup and reload; requires separate launch authorization |
-| `save_test_copy` | Verify and write a separate, uniquely named test directory under `%LOCALAPPDATA%/STBEditor/previews`; never save the active file |
-| `undo` | Undo or redo steps |
-| `find_records`, `get_record`, `set_field` | Search, record fields, editing by path (`Name`, `Configuration.HealthOffset`, `Keywords[1]`) |
-| `use_info`, `framework_info` | References and placements, SKSE framework configs, SPID for NPCs |
-| `annotate`, `clear_annotations`, `get_user_marks` | Scene annotations and user K marks |
-| `propose_changes`, `propose_placements`, `proposal_status` | Preview moves, rotations, deletions or a batch of new objects; user applies them as one undo step or rejects them |
-| `get_journal` | Session log, undo history, latest crash report |
-| `run_script` | Arbitrary C# through the existing ScriptHost, only with separate permission |
+This table describes the MCP catalog. Live exposes all of these commands **except `run_script`**,
+plus `read_batch`. Both channels use the UI dispatcher; some calls await rendering, an index or a
+worker. MCP `tools/list` describes its tools even if edits or scripts are disabled. The independent
+Headless process lists its smaller set of supported commands in `hello.capabilities.commands`.
+
+**Bridge** requires only `AiBridge`; it can still change view or preview state. **Edit** also
+requires `AiBridgeEdits`. **Save** adds the per-launch bearer token and verified-copy checks;
+**Script** adds `AiBridgeScripts` to Edit. The context column describes the state each operation
+uses, in addition to the live UI session. MCP has no general client-supplied expected document
+or scene revision; proposal numbers and save hashes are operation-specific checks.
+
+`JSON` below is JSON in an MCP text block, not a JSON-RPC `result` object on its own. `Text` is
+human-readable. `PNG + text` is a Base64 image block and a caption. The table describes successful
+results; errors are marked by `isError` and may have text or structured details.
+
+| Tool | Permission | Live context | Result |
+|---|---|---|---|
+| `get_status` | Bridge | Editor, including before project load | JSON: load/profile state, active plugin, permissions, document, scene and selection |
+| `open_project` | Edit | Configured installation; clean, idle document | JSON: current or loading project status; wait for `loaded` and check `mo2_profile` |
+| `set_active_plugin` | Edit | Loaded project; existing editable plugin by filename; clean destination context | JSON: plugin, physical path, source SHA-256 and next local object ID |
+| `get_journal` | Bridge | Current log and document history | JSON: recent log lines, Undo history and latest crash report if present |
+| `load_cell` | Bridge | Loaded project/catalog | Text: loading acknowledgement for the chosen CELL or worldspace grid |
+| `set_camera`, `look_at` | Bridge | Active render view; loaded reference if used as target | JSON: render status with new camera |
+| `set_view_options` | Bridge | Render options | JSON: view flags and shading after reading or applying the requested changes |
+| `screenshot` | Bridge | Loaded scene and rendered frame; can wait for assets | PNG + text: viewport and caption |
+| `annotate`, `clear_annotations` | Bridge | Render annotations; point or loaded reference for a note | Text: note counts or clear acknowledgement |
+| `get_user_marks` | Bridge | Current view's user marks | JSON: marks with position, cell and reference when known |
+| `list_objects` | Bridge | Loaded scene, around camera or supplied point | JSON: matching count and shown objects |
+| `pick` | Bridge | Render view and normalized image coordinates | JSON: picked object and world point, when found |
+| `select` | Bridge | Loaded references | Text: selection count and missing reference diagnostic |
+| `get_object_bounds` | Bridge | Loaded references and their model geometry | JSON: world AABBs and readiness; render and decoded collision reported separately |
+| `raycast`, `get_surface_height` | Bridge | Loaded scene geometry and optionally current visibility filters | JSON: hit/miss and data source, with world position and normal on a hit |
+| `find_records` | Bridge | Loaded catalog | JSON: filtered record summaries |
+| `get_record` | Bridge | Loaded record versions and current document | Text: fields and plugin versions, preferring the unsaved override |
+| `use_info`, `framework_info` | Bridge | Loaded project and corresponding reference/framework index | JSON: uses or framework matches, including SPID grants for NPCs when applicable |
+| `set_field` | Edit | Active file and supported record in the current document | Text: field value after one undoable edit |
+| `move_objects` | Edit | Loaded references and current document | JSON: updated objects and Undo label |
+| `place_object`, `place_objects` | Edit | Loaded cell and active file | JSON: new reference or atomic batch with new IDs and Undo label |
+| `delete_objects` | Edit | Loaded references and current document | Text: number of undoable deletions |
+| `undo` | Edit | Current document history | Text: next Undo step and unsaved change count |
+| `propose_changes`, `propose_placements` | Bridge | Loaded targets or placement cell; no conflicting review | JSON: numbered preview and state; optional wait for decision |
+| `proposal_status` | Bridge | Pending or recent proposal, optionally by number | JSON: proposal state and any placed reference IDs |
+| `apply_proposal`, `reject_proposal` | Edit | Exact pending proposal number; Apply also needs a destination | JSON: decision state and any placed reference IDs |
+| `list_navmeshes`, `get_navmesh`, `check_navmeshes` | Bridge | Loaded scene and unsaved NAVM changes | JSON: paged NAVMs, paged geometry and links, or structural diagnostics |
+| `generate_navmesh` | Edit | Loaded target cell, active file and ready door index; checked again before delayed commit | JSON: started generation ID, target and state |
+| `navmesh_generation_status` | Bridge | Most recent generation, if any | JSON: state, summary and Finalize outcome |
+| `finalize_navmeshes` | Edit | Loaded target cell, active file and ready door index | JSON: result for doors, links and NAVI, with Undo label when edited |
+| `save_test_copy` | Edit | Active plugin and current document | JSON: verification status, copy path and hashes when available; original unchanged |
+| `save_plugin` | Save | Matching active plugin, document revision, reviewed copy and source/preview hashes | JSON: installed path, backup, SHA-256 and reload started, not reload finished |
+| `run_script` | Script | Loaded project, selection and current document; unsandboxed | Text: script output and record-edit summary; external effects are not undoable |
+
+### Compatibility baseline
+
+The Stage 1 checkout (`a97b146`) and the examined portable build expose the same 42 public
+tool descriptors, including input schemas and descriptions, under MCP `2025-03-26`.
+The portable EXE reports file version `0.77.4.0` and product version
+`0.77.4+e67157f0d0cb7b42f971dbf90f467ce81d625d89`, but a clean source tree at that stamped
+revision lists only 37 tools. The portable payload already exposes `open_project`,
+`set_active_plugin`, `apply_proposal`, `reject_proposal` and `save_plugin`, plus the newer
+`object_id` batch-placement argument. The version string is not a capability check; use `tools/list`.
+
+The baseline was captured over loopback HTTP from the hash-matched copied portable payload's
+bridge with in-memory settings (no installed GUI or game profile started), then matched against
+the checkout's `AiTools.All` and isolated Debug endpoint. This was a catalog comparison, not
+execution of the commands. `tools/live_parity.py` checks the digest of the original public catalog
+and compares shared operations against the same open document.
 
 Proposals are available without direct-edit permission: the user decides with **Enter / Apply**
 or **Backspace / Reject**. Pending placement preview objects are not editable references; IDs are
@@ -156,12 +309,34 @@ new keys; explicitly supplied new keys take precedence. Script permission is **n
 ## For developers
 
 `src/Editor.App/Services/AiBridge.cs` handles HTTP/JSON-RPC (`initialize`, `ping`, `tools/list`,
-`tools/call`) and queues calls for the UI thread; `Pump` and `MainWindow.Wake` run between frames.
+`tools/call`) and converts structured results to MCP text or Base64. `LiveExecutor` owns UI dispatch:
+each channel has a bounded queue and independent permission generation. `MainWindow.Wake` and the
+frame pump serve work even while minimized. The pump limits starts, not the duration of a synchronous
+command. In particular, test-copy serialization runs exclusively on the UI thread.
+Pending proposals, project reload, saving and generation can block edits. Disabling access invalidates
+queued work. A delayed result must still match the original session, document revision and permissions.
+
+An MCP wait timeout cancels a call only if it has not started. If the reply includes a `job_id`,
+query the same endpoint using JSON-RPC `job.status` with `{"job_id":"…"}`. A JSON-RPC request ID
+is **not** an idempotency key. Never resubmit a mutation after losing its response: check status,
+Undo, FormKeys and disk hashes first. Eviction or process loss means the outcome is unknown.
 `Services/AiTools.cs` contains the tools; `Panels/AiWindow.cs` contains settings, history and the launcher;
 `Panels/RenderWindow.Ai.cs` handles screenshots, annotations, K marks and edits through `Commit`.
 Screenshots with overlays are cropped from the finished back buffer (`ServeWindowShots` in Program).
 Proposals are applied in `Panels/RenderWindow.Proposals.cs`.
 `Services/ClaudeChat.cs` remains only an adapter for the optional Claude Code CLI.
+
+### Diagnosing an interrupted call
+
+Before restarting, record the editor PID, endpoint, time and tool name; preserve `logs/editor.log`,
+`logs/editor.log.prev` and any matching crash report under the editor's state directory. A missing
+or changed PID is different from a live process whose listener stopped. MCP `ping` checks
+transport; `get_status` goes through the UI and reports data readiness. In the log, correlate
+`automation mcp` connection and job IDs with `ui` (`queue_ms`, load generation) and follow them
+to `outcome`. Match the generation against `automation load` and look for `automation ui` gaps,
+a connection `interrupted`, or `listener stopped`. An ended wait or dropped response is not proof
+that a change was cancelled; inspect the document or disk before considering another edit.
+Redact sensitive paths and project data before sharing logs; do not include request bodies or tokens.
 
 A model-free example using the [official Python SDK](https://github.com/modelcontextprotocol/python-sdk)
 (`mcp` 2.x in a separate venv; the bridge and editor data must already be enabled):

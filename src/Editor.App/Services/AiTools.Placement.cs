@@ -1,8 +1,6 @@
-using System.Numerics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using StbEditor.App.Panels;
-using ToolResult = StbEditor.App.Services.AiBridge.ToolResult;
+using StbEditor.Render;
 
 namespace StbEditor.App.Services;
 
@@ -31,45 +29,27 @@ internal static partial class AiTools
 
     private static readonly Tool[] PlacementTools =
     [
-        new("propose_placements", "Previews new objects in a loaded cell without allocating IDs or editing the document. No active file is needed for preview. If none is selected, Apply prompts the user to choose one and press Apply again (one undo step). Reject discards every object. A pending proposal must be decided first.",
-            PlacementSchema(true), false, (app, args) => PlacementBatch(app, args, true)),
+        ForLive(new("propose_placements", "Previews new objects in a loaded cell without allocating IDs or editing the document. No active file is needed for preview. If none is selected, Apply prompts the user to choose one and press Apply again (one undo step). Reject discards every object. A pending proposal must be decided first.",
+            PlacementSchema(true), false, (app, args) => RunPlacementBatch(app, args, true)) { Mutates = true },
+            s => LiveRange(s, "wait_seconds", 0, 600)),
         new("place_objects", "Places a batch of new base-record references directly, as one undoable edit. All placements must be valid; nothing is placed if any fails. Needs an active file and a loaded cell. Use propose_placements for user review before editing.",
-            PlacementSchema(false), true, (app, args) => PlacementBatch(app, args, false)),
+            PlacementSchema(false), true, (app, args) => RunPlacementBatch(app, args, false)),
     ];
 
-    private static async Task<ToolResult> PlacementBatch(EditorApp app, JsonElement args, bool preview)
+    private static async Task<ToolResult> RunPlacementBatch(EditorApp app, JsonElement args, bool preview)
     {
         try
         {
-            if (args.ValueKind != JsonValueKind.Object || !args.TryGetProperty("placements", out var placements) || placements.ValueKind != JsonValueKind.Array
-                || placements.GetArrayLength() is < 1 or > 512)
-                return ToolResult.Text("placements must be an array of 1 to 512 objects", true);
             if (Str(args, "title") is not { } title || string.IsNullOrWhiteSpace(title))
                 return ToolResult.Text("title is required", true);
-            var wait = preview ? PlacementNumber(args, "wait_seconds", 0, "proposal") : 0;
-            if (wait is < 0 or > 600) return ToolResult.Text("wait_seconds must be between 0 and 600", true);
-
-            var items = new List<RenderWindow.PlacementItem>(placements.GetArrayLength());
-            foreach (var entry in placements.EnumerateArray())
+            var wait = 0f;
+            if (preview && args.TryGetProperty("wait_seconds", out var value))
             {
-                var label = $"placements[{items.Count}]";
-                if (entry.ValueKind != JsonValueKind.Object) throw new ArgumentException($"{label} must be an object");
-                foreach (var property in entry.EnumerateObject())
-                    if (property.Name is not ("base" or "position" or "rotation_deg" or "scale" or "object_id"))
-                        throw new ArgumentException($"{label}: unknown field '{property.Name}'");
-                if (Key(app, Str(entry, "base")) is not { } baseKey) throw new ArgumentException($"{label}: unknown base record");
-                var position = PlacementVector(entry, "position", null, label);
-                var rotation = PlacementVector(entry, "rotation_deg", Vector3.Zero, label) * (MathF.PI / 180);
-                var scale = PlacementNumber(entry, "scale", 1, label);
-                uint? objectId = null;
-                if (entry.TryGetProperty("object_id", out var requested))
-                {
-                    if (requested.ValueKind != JsonValueKind.Number || !requested.TryGetUInt32(out var id) || id is 0 or > 0xFFFFFF)
-                        throw new ArgumentException($"{label}.object_id must be an unsigned 24-bit local object ID");
-                    objectId = id;
-                }
-                items.Add(new RenderWindow.PlacementItem(baseKey, position, rotation, scale, objectId));
+                if (value.ValueKind != JsonValueKind.Number || !value.TryGetSingle(out wait) || !float.IsFinite(wait))
+                    return ToolResult.Text("proposal.wait_seconds must be a finite number", true);
+                if (wait is < 0 or > 600) return ToolResult.Text("wait_seconds must be between 0 and 600", true);
             }
+            var items = PlacementBatch.Parse(args, text => Key(app, text));
 
             if (!preview)
             {
@@ -100,19 +80,4 @@ internal static partial class AiTools
         }
     }
 
-    private static Vector3 PlacementVector(JsonElement args, string name, Vector3? fallback, string label)
-    {
-        if (!args.TryGetProperty(name, out var value) && fallback is { } defaultValue) return defaultValue;
-        if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() != 3)
-            throw new ArgumentException($"{label}.{name} must be [x, y, z]");
-        return new Vector3(PlacementFiniteNumber(value[0], $"{label}.{name}[0]"), PlacementFiniteNumber(value[1], $"{label}.{name}[1]"),
-            PlacementFiniteNumber(value[2], $"{label}.{name}[2]"));
-    }
-
-    private static float PlacementNumber(JsonElement args, string name, float fallback, string label) =>
-        args.TryGetProperty(name, out var value) ? PlacementFiniteNumber(value, $"{label}.{name}") : fallback;
-
-    private static float PlacementFiniteNumber(JsonElement value, string label) =>
-        value.ValueKind == JsonValueKind.Number && value.TryGetSingle(out var number) && float.IsFinite(number) ? number
-            : throw new ArgumentException($"{label} must be a finite number");
 }

@@ -8,7 +8,7 @@ navmesh, records, and Papyrus source/properties with external compilation. It us
 repository documentation is English.
 
 - `README.md`: implemented features and current limitations; `CHANGELOG.md`: release history.
-- `docs/DEVELOPING.md`: development, diagnostics and localization.
+- `docs/DEVELOPING.md`: development, [Live automation](docs/DEVELOPING.md#live-automation), diagnostics and localization.
 - `docs/RENDERING.md`: rendering behavior and asset formats.
 - `docs/AI-BRIDGE.md`: provider-neutral MCP access and security boundaries.
 - Keep these documents and this guidance accurate when behavior changes. Record unreleased
@@ -34,7 +34,9 @@ Repository: https://github.com/STB-Team/STB-Editor, branch `main`. Releases use
 `git tag v<version>` and `git push origin v<version>`. The workflow runs
 `package.ps1 -Version <version>` and publishes `STBEditor-<version>.zip` with that exact
 changelog section as release notes. Never tag without a release commit. `build/` and `dist/`
-are generated, not committed. Packaging is self-contained; no separate .NET installation is needed.
+are generated, not committed. Keep the self-contained GUI `app/` and CLI `cli/` payloads separate;
+neither requires system .NET. For local checks use `package.ps1 -OutputRoot <fresh-scratch-dir>` so
+existing `dist/` output is left alone. Check the extracted archive, including a non-ASCII path with spaces.
 
 **Keep `<CETCompat>false</CETCompat>` in Editor.App.csproj.** .NET 9+ CET-compatible executables
 crash inside MO2 usvfs hooks before managed startup (0xC0000005, no log or crash report).
@@ -88,7 +90,8 @@ in the same settings directory (remove only when intentionally resetting layout)
 - `Editor.Core`: `EditDocument` retains original/pending FormKey states so dragging back removes
   a change; `UndoStack` groups edits. Reapply the document after every scene load.
 - `Editor.App`: Vortice D3D11 and Hexa.NET.ImGui docking with official backends; `Panels/` owns
-  windows; `Ui/PropertyTree` draws Mutagen getter fields. `Editor.Cli` owns diagnostics.
+  windows; `Ui/PropertyTree` draws Mutagen getter fields. `Editor.Automation` owns transport,
+  command contracts and job tracking; `Editor.Cli` owns diagnostics and the Live client.
 
 ## Data, editing and saving invariants
 
@@ -233,12 +236,26 @@ in the same settings directory (remove only when intentionally resetting layout)
   over gizmo/Alt-orbit; tests wait for consumed press/release and require exact selection/no edits.
   In navmesh mode object keys Q W R G T F yield to CK navmesh keys.
 
-## MCP and external-code trust boundaries
+## Live, MCP and external-code trust boundaries
 
+- Prefer `stbedit-cli live` for automation of the open editor; HTTP MCP is an explicit, optional
+  compatibility path. Keep `LocalApi` and `LocalApiEdits` off by default and independent of MCP.
+  `live sessions`, `health`, `status`, and `commands --search/--describe` locate and diagnose a session.
+  Attach must not launch, silently select among several sessions, or fall back to MCP. Verify the
+  pipe server identity and protocol before use; current-user ACL does not protect from all processes
+  running as that user. Live never accepts arbitrary source code.
+- Tie reviewed actions to an explicit context and retain instance, request and job IDs. Client
+  timeout is not cancellation; a lost reply never justifies automatic resubmission. Use job control
+  on the original instance and reconcile document and disk state if the result is unavailable.
+  `session --start --allow-save` is explicit authority for that Live client only. Do not log or persist
+  the launch secret. If reload fails after installation, preserve the receipt/backup and verify hashes
+  before reopening; do not install again. See the [recovery guide](docs/DEVELOPING.md#verified-saving-and-recovery).
 - Generic MCP lives in `Services/AiBridge.cs` / `AiTools.cs`, `Panels/AiWindow.cs` and
   `RenderWindow.Ai.cs`; it is not tied to a model provider. Listen on 127.0.0.1 only, validate
   Origin, serve Streamable HTTP JSON without SSE, and queue tools through UI-thread `Pump`.
-  `MainWindow.Wake` ends idle waits; `AiBridge.OnUi` returns worker results to the UI thread.
+  `MainWindow.Wake` ends idle waits; `LiveExecutor.OnUi` rechecks context and permissions on return.
+  Use `STB_EDITOR_STATE_DIR` (absolute scratch path) for isolated settings, cache, logs and previews.
+  Test only on independent copies; the state override alone does not isolate a profile or active ESP.
 - `AiBridge`, `AiBridgeEdits`, `AiBridgeScripts` default false; default port is 47110.
   Legacy ClaudeBridge/Port/Edits settings migrate, explicit new keys win, and scripts are never
   inherited. Keep read access, editing and arbitrary-code opt-ins separate.

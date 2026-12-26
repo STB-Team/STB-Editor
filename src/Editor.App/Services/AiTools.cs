@@ -11,7 +11,6 @@ using Noggog;
 using StbEditor.App.Panels;
 using StbEditor.Core;
 using StbEditor.Render;
-using ToolResult = StbEditor.App.Services.AiBridge.ToolResult;
 
 namespace StbEditor.App.Services;
 
@@ -21,11 +20,6 @@ namespace StbEditor.App.Services;
 /// </summary>
 internal static partial class AiTools
 {
-    public sealed record Tool(string Name, string Description, JsonObject Schema, bool Edits, Func<EditorApp, JsonElement, Task<ToolResult>> Run, bool Scripts = false)
-    {
-        public JsonObject Describe() => new() { ["name"] = Name, ["description"] = Description, ["inputSchema"] = Schema.DeepClone() };
-    }
-
     public const string Instructions =
         "STB Editor is a Skyrim SE Creation Kit replacement; these tools drive the copy the user has open. World units: Skyrim units " +
         "(Z up, one cell = 4096); headings in degrees, 0 = north, clockwise; pitch in degrees, negative looks down. Records and " +
@@ -47,7 +41,7 @@ internal static partial class AiTools
         {
             JsonObject p = type switch
             {
-                "vector" => new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "number" }, ["minItems"] = 3, ["maxItems"] = 3 },
+                "vector" => VectorSchema(),
                 "strings" => new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" } },
                 "notes" => new JsonObject
                 {
@@ -73,6 +67,43 @@ internal static partial class AiTools
             if (isRequired) required.Add(name);
         }
         return new JsonObject { ["type"] = "object", ["properties"] = props, ["required"] = required };
+    }
+
+    private static JsonObject VectorSchema() => new()
+    {
+        ["type"] = "array", ["items"] = new JsonObject { ["type"] = "number" }, ["minItems"] = 3, ["maxItems"] = 3,
+    };
+
+    private static Tool ForLive(Tool tool, Action<JsonObject> tighten)
+    {
+        tighten(tool.LiveSchema);
+        return tool;
+    }
+
+    private static void RequiresOneOf(JsonObject schema, params JsonArray[] required)
+    {
+        var alternatives = new JsonArray();
+        foreach (var names in required) alternatives.Add(new JsonObject { ["required"] = names });
+        schema["anyOf"] = alternatives;
+    }
+
+    private static void LiveRange(JsonObject schema, string name, double min, double max)
+    {
+        var property = schema["properties"]![name]!;
+        property["minimum"] = min;
+        property["maximum"] = max;
+    }
+
+    private static void LimitLiveFloats(JsonObject schema)
+    {
+        if (schema["type"] is JsonValue type && type.GetValue<string>() == "number")
+        {
+            if (schema["exclusiveMinimum"] is null) schema["minimum"] ??= (double)float.MinValue;
+            schema["maximum"] ??= (double)float.MaxValue;
+        }
+        if (schema["properties"] is JsonObject properties)
+            foreach (var (_, property) in properties) LimitLiveFloats((JsonObject)property!);
+        if (schema["items"] is JsonObject items) LimitLiveFloats(items);
     }
 
     private static string? Str(JsonElement a, string name) => a.ValueKind == JsonValueKind.Object && a.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
@@ -111,20 +142,9 @@ internal static partial class AiTools
 
     private static string Label(EditorApp app, FormKey key) => app.Session!.Catalog.Get(key)?.EditorId ?? Id(app, key);
 
-    private static JsonObject Describe(EditorApp app, SceneObject o, Vector3? from = null) => new()
-    {
-        ["ref_id"] = Id(app, o.Reference),
-        ["base"] = o.BaseEditorId ?? Id(app, o.Base),
-        ["base_id"] = Id(app, o.Base),
-        ["type"] = o.BaseSignature,
-        ["position"] = V(o.Position),
-        ["rotation_deg"] = new JsonArray(Deg(o.Rotation.X), Deg(o.Rotation.Y), Deg(o.Rotation.Z)),
-        ["scale"] = Math.Round(o.Scale, 4),
-        ["distance"] = from is { } f ? Math.Round(Vector3.Distance(f, o.Position), 0) : null,
-        ["modified"] = o.IsModified ? true : null,
-        ["deleted"] = o.IsDeleted ? true : null,
-        ["model"] = o.ModelPath,
-    };
+    private static JsonObject Describe(EditorApp app, SceneObject o, Vector3? from = null, IReadOnlyList<string>? fields = null) =>
+        SceneObjectDescription.Describe(app.Session!.Workspace, o,
+            from is { } f && (fields is null || fields.Contains("distance")) ? Vector3.Distance(f, o.Position) : null, fields);
 
     private static List<SceneObject> Objects(EditorApp app, JsonElement a, out string? missing)
     {
@@ -175,9 +195,9 @@ internal static partial class AiTools
                 var cam = app.RenderWindow.ViewCamera;
                 app.RenderWindow.SetCamera(p, Num(a, "yaw_deg") ?? Deg(cam.Yaw), Num(a, "pitch_deg") ?? Deg(cam.Pitch));
                 return Ok(Status(app)["render"]!.DeepClone());
-            }),
+            }) { Mutates = true },
 
-        new("look_at", "Turns the camera onto a loaded reference or a point, from a distance, heading and pitch.",
+        ForLive(new("look_at", "Turns the camera onto a loaded reference or a point, from a distance, heading and pitch.",
             Schema(("ref_id", "string", "a loaded reference", false), ("position", "vector", "or a point", false),
                    ("distance", "number", "from the target (default 500)", false), ("yaw_deg", "number", "heading to look along (default: current)", false),
                    ("pitch_deg", "number", "default -20", false)),
@@ -194,9 +214,9 @@ internal static partial class AiTools
                 var cam = app.RenderWindow.ViewCamera;
                 app.RenderWindow.LookAtPoint(target, Num(a, "distance") ?? 500, Num(a, "yaw_deg") ?? Deg(cam.Yaw), Num(a, "pitch_deg") ?? -20);
                 return Ok(Status(app)["render"]!.DeepClone());
-            }),
+            }) { Mutates = true }, s => RequiresOneOf(s, new JsonArray("ref_id"), new JsonArray("position"))),
 
-        new("load_cell", "Loads a cell into the Render Window: an interior or exterior by EditorID / FormID, or an exterior by worldspace and grid.",
+        ForLive(new("load_cell", "Loads a cell into the Render Window: an interior or exterior by EditorID / FormID, or an exterior by worldspace and grid.",
             Schema(("cell", "string", "cell EditorID or FormID", false), ("worldspace", "string", "worldspace EditorID (with grid_x / grid_y)", false),
                    ("grid_x", "integer", "", false), ("grid_y", "integer", "", false)),
             false, (app, a) =>
@@ -209,9 +229,9 @@ internal static partial class AiTools
                 if (cell is not { } key || catalog.Get(key)?.Signature != "CELL") return Fail("no such cell");
                 app.RenderWindow.OpenCell(app, key);
                 return Done(ToolResult.Text($"loading {Label(app, key)}; screenshot and list_objects wait for it"));
-            }),
+            }) { Mutates = true }, s => RequiresOneOf(s, new JsonArray("cell"), new JsonArray("worldspace", "grid_x", "grid_y"))),
 
-        new("list_objects", "Loaded objects near the camera (or a point), nearest first: reference, base, type, place, rotation, scale.",
+        ForLive(new("list_objects", "Loaded objects near the camera (or a point), nearest first: reference, base, type, place, rotation, scale.",
             Schema(("radius", "number", "default 2000", false), ("filter", "string", "part of the base EditorID or a type (STAT, NPC_…)", false),
                    ("limit", "integer", "default 100", false), ("around", "vector", "centre instead of the camera", false)),
             false, (app, a) =>
@@ -221,20 +241,44 @@ internal static partial class AiTools
                 var radius = Num(a, "radius") ?? 2000;
                 var filter = Str(a, "filter");
                 var limit = (int)(Num(a, "limit") ?? 100);
+                var live = app.Bridge.Executor.IsPipe;
+                var offset = live && a.TryGetProperty("offset", out var start) ? start.GetInt32() : 0;
+                var fields = live && a.TryGetProperty("fields", out _) ? Strings(a, "fields") : null;
+                if (fields != null && fields.Distinct().Count() != fields.Count)
+                    return Fail("unknown or duplicate object field");
                 var found = scene.Objects.Where(o => !o.IsDeleted && o.CollectionPart <= 0 && Vector3.Distance(o.Position, centre) <= radius
                         && (filter is null || (o.BaseEditorId?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false) || o.BaseSignature.Equals(filter, StringComparison.OrdinalIgnoreCase)))
                     .OrderBy(o => Vector3.Distance(o.Position, centre)).ToList();
                 var list = new JsonArray();
-                foreach (var o in found.Take(limit)) list.Add(Describe(app, o, centre));
-                return Ok(new JsonObject { ["count"] = found.Count, ["shown"] = list.Count, ["objects"] = list });
+                foreach (var o in found.Skip(offset).Take(limit)) list.Add(Describe(app, o, centre, fields));
+                var page = new JsonObject { ["count"] = found.Count, ["shown"] = list.Count, ["objects"] = list };
+                if (live)
+                {
+                    var more = offset < found.Count - list.Count;
+                    page["offset"] = offset;
+                    page["next_offset"] = more ? offset + list.Count : null;
+                    page["incomplete"] = more;
+                }
+                return Ok(page);
+            }), schema =>
+            {
+                LiveRange(schema, "limit", 1, 500);
+                var props = schema["properties"]!;
+                props["offset"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0 };
+                props["fields"] = new JsonObject { ["type"] = "array", ["minItems"] = 1, ["maxItems"] = SceneObjectDescription.Fields.Count,
+                    ["items"] = new JsonObject { ["type"] = "string", ["enum"] = JsonSerializer.SerializeToNode(SceneObjectDescription.Fields) } };
             }),
 
-        new("pick", "What is at a point of the Render Window picture (fractions 0..1 across and down, as in a screenshot): the object and the world point.",
+        ForLive(new("pick", "What is at a point of the Render Window picture (fractions 0..1 across and down, as in a screenshot): the object and the world point.",
             Schema(("x", "number", "0 = left, 1 = right", true), ("y", "number", "0 = top, 1 = bottom", true)),
             false, (app, a) =>
             {
                 var (obj, point) = app.RenderWindow.PickFraction(Num(a, "x") ?? 0.5f, Num(a, "y") ?? 0.5f);
                 return Ok(new JsonObject { ["object"] = obj is null ? null : Describe(app, obj), ["point"] = point is { } p ? V(p) : null });
+            }), s =>
+            {
+                LiveRange(s, "x", 0, 1);
+                LiveRange(s, "y", 0, 1);
             }),
 
         new("select", "Selects loaded references in the Render Window (the user sees them selected; the Inspector shows the first).",
@@ -242,10 +286,9 @@ internal static partial class AiTools
             false, (app, a) =>
             {
                 var objects = Objects(app, a, out var missing);
-                app.RenderWindow.SelectObjects(objects);
-                if (objects.Count > 0) app.Select(objects[0].Reference);
+                app.RenderWindow.SelectForInspection(app, objects);
                 return Done(ToolResult.Text($"selected {objects.Count}" + (missing is null ? "" : $"; not loaded: {missing}")));
-            }),
+            }) { Mutates = true },
 
         new("move_objects", "Moves, turns or scales loaded references as one undoable step: an offset, an absolute position, a rotation (degrees, absolute or added) and / or a scale.",
             Schema(("ref_ids", "strings", "references", true), ("offset", "vector", "added to the position", false), ("position", "vector", "absolute (one object)", false),
@@ -253,7 +296,8 @@ internal static partial class AiTools
             true, (app, a) =>
             {
                 var objects = Objects(app, a, out var missing);
-                if (objects.Count == 0) return Fail($"no loaded reference{(missing is null ? "" : $" ({missing})")}");
+                if (objects.Count == 0 || missing != null || objects.Distinct().Count() != objects.Count)
+                    return Fail("move requires distinct loaded references");
                 var offset = Vec(a, "offset");
                 var position = Vec(a, "position");
                 var rotation = Vec(a, "rotation_deg");
@@ -292,7 +336,8 @@ internal static partial class AiTools
             true, (app, a) =>
             {
                 var objects = Objects(app, a, out var missing);
-                if (objects.Count == 0) return Fail($"no loaded reference{(missing is null ? "" : $" ({missing})")}");
+                if (objects.Count == 0 || missing != null || objects.Distinct().Count() != objects.Count)
+                    return Fail("delete requires distinct loaded references");
                 app.RenderWindow.SetStates("AI: delete", objects.Select(o => (o, o.State with { Deleted = true })).ToList());
                 return Done(ToolResult.Text($"deleted {objects.Count} (Ctrl+Z brings them back)"));
             }),
@@ -341,9 +386,9 @@ internal static partial class AiTools
                 return Done(ToolResult.Text(text.ToString()));
             }),
 
-        new("set_field", "Sets one field of a record (not a placed reference) as one undoable step: path of field names and list indices like 'Name', 'Configuration.HealthOffset', 'Keywords[1]'; links take an EditorID / FormID.",
+        ForLive(new("set_field", "Sets one field of a record (not a placed reference) as one undoable step: path of field names and list indices like 'Name', 'Configuration.HealthOffset', 'Keywords[1]'; links take an EditorID / FormID.",
             Schema(("id", "string", "EditorID or FormID", true), ("path", "string", "field path", true), ("value", "any", "new value (string, number, true / false, null)", true)),
-            true, (app, a) => SetField(app, a)),
+            true, SetField), s => s["properties"]!["value"]!["type"] = new JsonArray("string", "number", "boolean", "null")),
 
         new("use_info", "Which records use a record and where it is placed (CK Use Info).",
             Schema(("id", "string", "EditorID or FormID", true), ("limit", "integer", "default 60", false)),
@@ -351,15 +396,18 @@ internal static partial class AiTools
             {
                 if (Key(app, Str(a, "id")) is not { } key) return ToolResult.Text("no such record", true);
                 var uses = await app.Session!.Uses;
-                var all = uses.UsesOf(key);
-                var list = new JsonArray();
-                foreach (var u in all.Take((int)(Num(a, "limit") ?? 60)))
-                    list.Add(new JsonObject
-                    {
-                        ["by"] = Id(app, u.Source), ["editor_id"] = app.Session.Catalog.Get(u.Source)?.EditorId, ["type"] = u.Type, ["placed"] = u.IsPlaced ? true : null,
-                        ["cell"] = u.Parent is { } c ? Label(app, c) : null, ["field"] = u.Subrecord, ["plugin"] = u.Plugin.Name,
-                    });
-                return ToolResult.Json(new JsonObject { ["count"] = all.Count, ["uses"] = list });
+                return await LiveExecutor.OnUi(app, editor =>
+                {
+                    var all = uses.UsesOf(key);
+                    var list = new JsonArray();
+                    foreach (var u in all.Take((int)(Num(a, "limit") ?? 60)))
+                        list.Add(new JsonObject
+                        {
+                            ["by"] = Id(editor, u.Source), ["editor_id"] = editor.Session!.Catalog.Get(u.Source)?.EditorId, ["type"] = u.Type, ["placed"] = u.IsPlaced ? true : null,
+                            ["cell"] = u.Parent is { } c ? Label(editor, c) : null, ["field"] = u.Subrecord, ["plugin"] = u.Plugin.Name,
+                        });
+                    return ToolResult.Json(new JsonObject { ["count"] = all.Count, ["uses"] = list });
+                });
             }),
 
         new("framework_info", "What SKSE framework configs (SPID, KID, BOS, FLM, DESC, SRD, OAR, DAR) do with a record; for an NPC also what SPID gives it.",
@@ -367,22 +415,29 @@ internal static partial class AiTools
             false, async (app, a) =>
             {
                 if (Key(app, Str(a, "id")) is not { } key) return ToolResult.Text("no such record", true);
-                var index = await app.Session!.Frameworks;
+                var session = app.Session!;
+                var npc = new StbEditor.Data.RecordLookup(session.Workspace, session.Catalog).Resolve<Mutagen.Bethesda.Skyrim.INpcGetter>(key);
+                var pendingGifts = npc == null ? null : FrameworksView.GiftsOf(session, npc);
+                var index = await session.Frameworks;
                 var list = new JsonArray();
                 foreach (var r in index.Of(key).Take(80))
                     list.Add(new JsonObject { ["framework"] = r.Framework, ["role"] = r.Role, ["kind"] = r.Kind, ["line"] = r.Text, ["file"] = $"{r.Mod}: {Path.GetFileName(r.File)}:{r.Line}" });
                 var result = new JsonObject { ["references"] = list };
-                if (new StbEditor.Data.RecordLookup(app.Session.Workspace, app.Session.Catalog).Resolve<Mutagen.Bethesda.Skyrim.INpcGetter>(key) is { } npc)
+                var matches = pendingGifts == null ? null : await pendingGifts;
+                return await LiveExecutor.OnUi(app, editor =>
                 {
-                    var gifts = new JsonArray();
-                    foreach (var g in await FrameworksView.GiftsOf(app.Session, npc))
-                        gifts.Add(new JsonObject { ["kind"] = g.Ref.Kind, ["form"] = Label(app, g.Ref.Form), ["chance"] = SpidMatch.Chance(g.Ref.Fields), ["unsure"] = g.Unsure ? true : null });
-                    result["spid_gives"] = gifts;
-                }
-                return ToolResult.Json(result);
+                    if (matches != null)
+                    {
+                        var gifts = new JsonArray();
+                        foreach (var g in matches)
+                            gifts.Add(new JsonObject { ["kind"] = g.Ref.Kind, ["form"] = Label(editor, g.Ref.Form), ["chance"] = SpidMatch.Chance(g.Ref.Fields), ["unsure"] = g.Unsure ? true : null });
+                        result["spid_gives"] = gifts;
+                    }
+                    return ToolResult.Json(result);
+                });
             }),
 
-        new("annotate", "Draws notes over the Render Window for the user: a circle and text at a reference or a point (kept until cleared).",
+        ForLive(new("annotate", "Draws notes over the Render Window for the user: a circle and text at a reference or a point (kept until cleared).",
             Schema(("notes", "notes", "the notes", true), ("clear_first", "boolean", "remove the earlier notes first", false)),
             false, (app, a) =>
             {
@@ -399,13 +454,18 @@ internal static partial class AiTools
                         added++;
                     }
                 return Done(ToolResult.Text($"{added} note(s) on the view, {app.RenderWindow.Annotations.Count} in all"));
+            }) { Mutates = true }, s =>
+            {
+                var item = s["properties"]!["notes"]!["items"]!.AsObject();
+                item["properties"]!["position"] = VectorSchema();
+                RequiresOneOf(item, new JsonArray("ref_id"), new JsonArray("position"));
             }),
 
         new("clear_annotations", "Removes AI notes from the Render Window.", Schema(), false, (app, _) =>
         {
             app.RenderWindow.Annotations.Clear();
             return Done(ToolResult.Text("cleared"));
-        }),
+        }) { Mutates = true },
 
         new("get_user_marks", "Places the user marked for AI (K over the Render Window), with their notes, the cell and the object under each.",
             Schema(), false, (app, _) =>
@@ -421,7 +481,7 @@ internal static partial class AiTools
                 return Ok(list);
             }),
 
-        new("propose_changes", "Proposes moves / turns / scales / deletes WITHOUT making them: the objects show where they would go, tinted, and the user applies (one undo step) or rejects. Use for anything the user should check first. With wait_seconds, waits for the decision.",
+        ForLive(new("propose_changes", "Proposes moves / turns / scales / deletes WITHOUT making them: the objects show where they would go, tinted, and the user applies (one undo step) or rejects. Use for anything the user should check first. With wait_seconds, waits for the decision.",
             Schema(("title", "string", "what the change is, for the user", true),
                    ("changes", "any", "array of { ref_id, offset?, position?, rotation_deg?, add_rotation_deg?, scale?, delete? }", true),
                    ("wait_seconds", "number", "wait this long for the user's decision (0 = return at once, at most 600)", false)),
@@ -446,7 +506,8 @@ internal static partial class AiTools
                     if (Bool(c, "delete") == true) s = s with { Deleted = true };
                     list.Add((obj, s));
                 }
-                if (list.Count == 0) return ToolResult.Text($"no loaded reference ({string.Join(", ", missing)})", true);
+                if (list.Count == 0 || missing.Count != 0 || list.Select(change => change.Item1).Distinct().Count() != list.Count)
+                    return ToolResult.Text("a proposal requires distinct loaded references", true);
                 var proposal = app.RenderWindow.Propose(Str(a, "title") ?? "changes", list);
                 var wait = Math.Clamp(Num(a, "wait_seconds") ?? 0, 0, 600);
                 if (wait > 0) await Task.WhenAny(proposal.Decided.Task, Task.Delay(TimeSpan.FromSeconds(wait)));
@@ -455,9 +516,21 @@ internal static partial class AiTools
                     ["proposal"] = proposal.Id, ["status"] = proposal.Status, ["objects"] = list.Count,
                     ["not_loaded"] = missing.Count > 0 ? new JsonArray(missing.Select(m => (JsonNode)m).ToArray()) : null,
                 });
+            }) { Mutates = true }, s =>
+            {
+                var changes = s["properties"]!["changes"]!;
+                changes["type"] = "array";
+                changes["minItems"] = 1;
+                var item = Schema(("ref_id", "string", "loaded reference", true), ("offset", "vector", "added to position", false),
+                    ("position", "vector", "absolute position", false), ("rotation_deg", "vector", "absolute rotation in degrees", false),
+                    ("add_rotation_deg", "vector", "added rotation in degrees", false), ("scale", "number", "absolute scale", false),
+                    ("delete", "boolean", "mark deleted", false));
+                item["additionalProperties"] = false;
+                changes["items"] = item;
+                LiveRange(s, "wait_seconds", 0, 600);
             }),
 
-        new("proposal_status", "Proposal state (pending, applied, rejected or failed); optionally wait for a decision.",
+        ForLive(new("proposal_status", "Proposal state (pending, applied, rejected or failed); optionally wait for a decision.",
             Schema(("proposal", "integer", "its number (default: the last one)", false), ("wait_seconds", "number", "at most 600", false)),
             false, async (app, a) =>
             {
@@ -468,7 +541,7 @@ internal static partial class AiTools
                 var wait = Math.Clamp(Num(a, "wait_seconds") ?? 0, 0, 600);
                 if (wait > 0 && proposal.Status == "pending") await Task.WhenAny(proposal.Decided.Task, Task.Delay(TimeSpan.FromSeconds(wait)));
                 return ToolResult.Json(ProposalInfo(proposal));
-            }),
+            }), s => LiveRange(s, "wait_seconds", 0, 600)),
 
         new("get_journal", "The editor's recent log (warnings and errors first), the undo history and the newest crash report — what happened in this session.",
             Schema(("lines", "integer", "log lines (default 60)", false), ("errors_only", "boolean", "only warnings and errors", false)),
@@ -482,7 +555,7 @@ internal static partial class AiTools
                 string? crash = null;
                 try
                 {
-                    var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "STBEditor", "crashes");
+                    var folder = AppPaths.CrashFolder;
                     if (Directory.Exists(folder) && new DirectoryInfo(folder).GetFiles("*.txt").OrderByDescending(f => f.LastWriteTime).FirstOrDefault() is { } newest)
                         crash = $"{newest.Name} ({newest.LastWriteTime:yyyy-MM-dd HH:mm}):\n" + string.Join("\n", File.ReadLines(newest.FullName).Take(40));
                 }
@@ -502,14 +575,14 @@ internal static partial class AiTools
                 var outcome = await Task.Run(async () =>
                 {
                     // Reauthorize after the worker was queued; arbitrary C# must not start using stale permissions.
-                    var denied = await AiBridge.OnUi(app, editor => AiBridge.PermissionError(editor.Settings, true, true));
+                    var denied = await LiveExecutor.OnUi(app, editor => LiveExecutor.PermissionError(editor.Settings, true, true));
                     if (denied is not null) throw new InvalidOperationException(denied);
                     return await ScriptHost.Run(code, session, document, selected, CancellationToken.None);
                 });
                 if (outcome.Error is { } error) return ToolResult.Text((outcome.Output.Length > 0 ? outcome.Output + "\n\n" : "") + "error: " + error, true);
-                return await AiBridge.OnUi(app, editor =>
+                return await LiveExecutor.OnUi(app, editor =>
                 {
-                    if (AiBridge.PermissionError(editor.Settings, true, true) is { } denied)
+                    if (LiveExecutor.PermissionError(editor.Settings, true, true) is { } denied)
                         return ToolResult.Text(denied + "\nRecord edits were not committed. Already-started C# may have caused external side effects.", true);
                     if (editor.Session != session || editor.Document != document || editor.RenderWindow.PendingProposal is not null
                         || editor.RenderWindow.NavmeshGenerating || editor.Saver.IsBusy)
@@ -526,6 +599,11 @@ internal static partial class AiTools
         ..ProjectTools,
         ..TestCopyTools,
     ];
+        foreach (var tool in All) LimitLiveFloats(tool.LiveSchema);
+        foreach (var tool in All.Where(t => t.Name is "find_records" or "use_info"))
+            LiveRange(tool.LiveSchema, "limit", 1, 500);
+        LiveRange(All.Single(t => t.Name == "get_record").LiveSchema, "max_chars", 1, 250000);
+        LiveRange(All.Single(t => t.Name == "get_journal").LiveSchema, "lines", 1, 500);
     }
 
     // ------------------------------------------------------------------ bodies
@@ -560,14 +638,15 @@ internal static partial class AiTools
             ["loaded"] = session is not null,
             ["loading"] = app.Loader is not null,
             ["pending_proposal"] = window.PendingProposal?.Id,
-            ["save_authorized_session"] = app.Bridge.SaveEnabled && app.Settings.AiBridgeEdits,
+            ["save_authorized_session"] = app.Bridge.SaveEnabled && app.Bridge.Executor.CanEdit,
             ["mo2_profile"] = session?.Game.Mo2?.ProfileName,
             ["plugins"] = session?.Workspace.Plugins.Count,
             ["active_file"] = app.ActivePlugin?.Name,
             ["unsaved_changes"] = app.Document.PendingCount,
             ["next_undo"] = app.Document.History.UndoName,
-            ["ai_may_change"] = app.Settings.AiBridgeEdits,
-            ["ai_may_run_scripts"] = app.Settings.AiBridgeEdits && app.Settings.AiBridgeScripts,
+            ["context"] = app.Bridge.Executor.Context(app),
+            ["ai_may_change"] = app.Bridge.Executor.CanEdit,
+            ["ai_may_run_scripts"] = !app.Bridge.Executor.IsPipe && app.Bridge.Executor.CanEdit && app.Settings.AiBridgeScripts,
             ["render"] = render,
             ["user_marks"] = window.Marks.Count,
             ["notes"] = window.Annotations.Count,
@@ -578,11 +657,16 @@ internal static partial class AiTools
     {
         if (app.RenderWindow.Scene is null) return ToolResult.Text("nothing is loaded in the Render Window (load_cell)", true);
         var (rgba, width, height) = await app.RenderWindow.Capture(Bool(a, "wait_for_streaming") != false, Bool(a, "overlay") != false);
+        var caption = await LiveExecutor.OnUi(app, editor =>
+        {
+            var window = editor.RenderWindow;
+            var cam = window.ViewCamera;
+            return $"{window.Scene?.Title}; camera {cam.Position.X:0} {cam.Position.Y:0} {cam.Position.Z:0}, heading {Deg(cam.Yaw):0}°, pitch {Deg(cam.Pitch):0}°; " +
+                $"{width}x{height}; selected {window.SelectedObjects.Count}";
+        });
         var maxWidth = (int)(Num(a, "max_width") ?? 1024);
         var png = await Task.Run(() => Png.Encode(rgba, width, height, Math.Clamp(maxWidth, 128, 4096)));
-        var cam = app.RenderWindow.ViewCamera;
-        return ToolResult.Image(png, $"{app.RenderWindow.Scene?.Title}; camera {cam.Position.X:0} {cam.Position.Y:0} {cam.Position.Z:0}, heading {Deg(cam.Yaw):0}°, pitch {Deg(cam.Pitch):0}°; " +
-            $"{width}x{height}; selected {app.RenderWindow.SelectedObjects.Count}");
+        return ToolResult.Image(png, caption);
     }
 
     private static Task<ToolResult> SetField(EditorApp app, JsonElement a)

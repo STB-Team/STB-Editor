@@ -112,6 +112,9 @@ internal sealed class CompactWindow
         int restored;
         try
         {
+            if (app.Document.PendingCount != 0 || app.Saver.IsBusy || app.Saver.AwaitingConfirmation is not null)
+                throw new InvalidOperationException(T("Save the unsaved changes first (Ctrl+S)."));
+            app.VerifyTarget(active);
             var writer = new PluginWriter(session.Workspace, session.Catalog);
             temp = writer.Compact(active, plan.Map, light);
             restored = writer.LastCompactRestored;
@@ -123,21 +126,34 @@ internal sealed class CompactWindow
         }
         var view = app.RenderWindow.CaptureView();
         var game = session.Game;
-        app.CloseSession();
         var renamed = 0;
+        var released = false;
+        var installed = false;
+        string? hash = null;
         try
         {
+            hash = SaveController.Hash(temp);
+            using var guard = app.GuardInstallation(active);
             Log.Info($"backup: {SaveController.Backup(active.Path)}");
-            File.Move(temp, active.Path, overwrite: true);
+            app.ReleaseWorkspace();
+            released = true;
+            app.VerifyTarget(active);
+            File.Replace(temp, active.Path, null);
+            installed = true;
             if (renameAssets) renamed = FormIdCompactor.RenameAssets(active.Path, plan.Map);
         }
         catch (Exception ex)
         {
-            Log.Error($"compact: could not replace {active.Path}: {ex.Message} (the new file is {temp})");
+            Log.Error($"compact: could not complete {active.Path}: {ex.Message} (prepared file: {temp})");
+            if (!installed) return TF($"Not compacted: {ex.Message}");
+            app.Saver.ReportError(ex.Message);
+        }
+        finally
+        {
+            if (released) _ = app.AfterSave(game, view, active.Path, installed, hash);
         }
         var summary = TF($"{plan.Moved} record(s) renumbered, {restored} kept byte for byte, {renamed} FaceGen / voice file(s) renamed{(light ? T(", marked light") : "")}");
         Log.Info($"compact {active.Name}: {summary}");
-        app.AfterSave(game, view, active.Path);
         return summary;
     }
 }

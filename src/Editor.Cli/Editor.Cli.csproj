@@ -9,5 +9,6 @@
     <ProjectReference Include="..\Editor.Assets\Editor.Assets.csproj" />
     <ProjectReference Include="..\Editor.Nif\Editor.Nif.csproj" />
     <ProjectReference Include="..\Editor.Render\Editor.Render.csproj" />
+    <ProjectReference Include="..\Editor.Automation\Editor.Automation.csproj" />
   </ItemGroup>
 </Project>

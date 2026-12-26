@@ -9,6 +9,18 @@ using StbEditor.Core;
 
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 
+if (args is ["headless", ..])
+{
+    Environment.ExitCode = StbEditor.Cli.HeadlessCli.Run(args[1..]);
+    return;
+}
+
+if (args is ["live", ..])
+{
+    Environment.ExitCode = await StbEditor.Cli.LiveCli.RunAsync(args[1..]);
+    return;
+}
+
 // Diagnostics for the data layer without the UI: stbedit-cli <command> [game folder]
 var command = args.Length > 0 ? args[0] : "plugins";
 var gameFolder = args.Length > 1 ? args[1] : GameInstall.FindInstalledGame() ?? @"C:\Skyrim";

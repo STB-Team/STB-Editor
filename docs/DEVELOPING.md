@@ -9,15 +9,32 @@ Repository operating guidance: [AGENTS.md](../AGENTS.md).
   Windows 10/11 x64, D3D11 GPU. Both GitHub Actions workflows use `10.0.x`.
 - `dotnet build STB-Editor.sln -c Debug` builds the solution.
 - `src\Editor.App\bin\Debug\net10.0-windows\win-x64\STBEditor.exe --game C:\Skyrim --open` runs against a game installation.
-- `package.ps1` creates the portable self-contained archive in `dist\`.
-  Packaging publishes dependencies into `app`, then uses the SDK's `CreateAppHost` task to bind the root
+- `package.ps1` creates the portable Windows x64 archive and unpacked staging folder in `dist\`.
+  Packaging publishes GUI dependencies into `app`, then uses the SDK's `CreateAppHost` task to bind the root
   `STBEditor.exe` directly to `app/STBEditor.dll`. There is no extra launcher process or single-file extraction.
   Keep `CETCompat=false` on this host too. Normal build/publish output is unaffected without `PortableLayout=true`.
+  The same package publishes `stbedit-cli.exe` into `cli` with a separate bundled runtime; never merge
+  the two publish directories. Neither executable needs a system .NET install.
 - Release: `## <version>` in `CHANGELOG.md` → commit → `git tag v<version>` → `git push origin v<version>`.
   GitHub Actions (`.github/workflows/release.yml`) builds with the same `package.ps1` and publishes to Releases,
   using that changelog section as release notes. Pushes to `main` and PRs build through `.github/workflows/build.yml`.
-- Diagnostic console: `dotnet build src/Editor.Cli -c Release -o build/cli`, then
-  `build\cli\stbedit-cli.exe <command> <game-folder> …` (commands below).
+- Diagnostic console from source: `dotnet build src/Editor.Cli -c Release -o build/cli`, then
+  `build\cli\stbedit-cli.exe <command> <game-folder> …` (commands below). The portable CLI
+  accepts the same syntax, with `.\cli\stbedit-cli.exe` from the extracted editor folder.
+
+For a local packaging check without replacing the existing `dist` outputs, run from the checkout:
+
+```powershell
+$packageRoot = Join-Path $env:TEMP ("STB Editor package " + [guid]::NewGuid().ToString("N"))
+.\package.ps1 -OutputRoot $packageRoot
+```
+
+`-OutputRoot` refuses to overwrite an existing staging folder or the target archive in that directory.
+It isolates package outputs, not the SDK's normal intermediate build files. Check the **extracted ZIP**,
+not the staging folder: use a scratch extraction path with spaces and non-ASCII characters, test the GUI
+and `.\cli\stbedit-cli.exe live --help` on Windows x64 without system .NET, and inspect archive entries
+for the two payloads, the README and no OpenSpec files, editor state, or secrets. Use separate scratch
+settings and a copied profile for any Live integration check.
 
 NuGet dependencies: Mutagen.Bethesda.Skyrim (plugins), Hexa.NET.ImGui + Backends + ImGuizmo (UI),
 Vortice.Direct3D11 / D3DCompiler (rendering), BepuPhysics (dropping/hulls), DotRecast (navmesh),
@@ -33,27 +50,28 @@ The package creates an empty font folder; do not bundle Windows or game fonts. P
 
 ```
 src/
-  Editor.Data     No UI: game installation, MO2, load order, Workspace (Mutagen), record catalog,
-                  raw TES4 layer (Raw/: headers, record traversal, byte-preserving RawSplice)
-  Editor.Assets   AssetFileSystem: loose files by MO2 priority over BSAs
-  Editor.Nif      Handwritten rendering NIF reader, collision/effects; block-level FaceGen writer, not a general NIF editor
-  Editor.Render   D3D11: mesh/texture caches, scene, SceneBuilder (cells → objects), SceneRenderer,
-                  particles (Particles.cs), picking, camera
-  Editor.Core     Edits: EditDocument + undo, ActivePlugin (FormID), PluginWriter (saving)
-  Editor.App      Win32 window, ImGui, panels (Panels/), services (saving, logs, settings)
-  Editor.Cli      Windowless diagnostics
+  Editor.Data        No UI: game installation, MO2, load order, Workspace (Mutagen), record catalog,
+                     raw TES4 layer (Raw/: headers, record traversal, byte-preserving RawSplice)
+  Editor.Assets      AssetFileSystem: loose files by MO2 priority over BSAs
+  Editor.Nif         Handwritten rendering NIF reader, collision/effects; block-level FaceGen writer, not a general NIF editor
+  Editor.Render      D3D11: mesh/texture caches, scene, SceneBuilder (cells → objects), SceneRenderer,
+                     particles (Particles.cs), picking, camera
+  Editor.Core        Edits: EditDocument + undo, ActivePlugin (FormID), PluginWriter (saving)
+  Editor.App         Win32 window, ImGui, panels (Panels/), services (saving, logs, settings)
+  Editor.Automation  Local transport, command contracts and job tracking
+  Editor.Cli         Windowless diagnostics and Live client for the GUI
 ```
 
 Data flow: `Workspace` (load order + Mutagen overlays) → `RecordCatalog` (all non-placed records)
 → `SceneBuilder` builds a cell/cell-grid `Scene` → `SceneRenderer` draws and `Picking` selects
 → edits enter `EditDocument` (reference states + undo) → `PluginWriter` writes the active plugin.
 
-The optional [AI/MCP bridge](AI-BRIDGE.md), `Services/AiBridge.cs` / `AiTools.cs` and
-`Panels/AiWindow.cs` / `RenderWindow.Ai.cs`, exposes the live unsaved session to compatible clients;
-it is not a model provider. `ClaudeChat.cs` is only an optional launcher for installed Claude Code.
-`AiBridge`, `AiBridgeEdits`, and `AiBridgeScripts` default to false. Arbitrary `run_script` is not sandboxed:
-it requires all three permissions, and external file/process side effects cannot be undone.
-`save_plugin` also requires a process-scoped bearer token and the verified source and preview hashes.
+`Services/LiveApi.cs` and the optional [AI/MCP bridge](AI-BRIDGE.md) (`Services/AiBridge.cs`) use the same
+`LiveExecutor` and `AiTools` with independent permissions. Both expose the open, unsaved editor, not a
+model service. `ClaudeChat.cs` is only an optional launcher for installed Claude Code. `AiBridge`,
+`AiBridgeEdits`, and `AiBridgeScripts` default to false. Legacy MCP `run_script` requires all three
+permissions and is not sandboxed: external file and process effects cannot be undone. It is not a Live
+command.
 
 New records (cells, worlds) are **drafts** (`Core/EditDocument.cs`: `CellDraft`, `WorldDraft`): ordinary
 mutable Mutagen `Cell`/`Worldspace` records held in the document until saving. `Core/NewRecords.cs`
@@ -108,6 +126,146 @@ writes beyond an unmanaged buffer. Do not restore 2.4 or disable collision: upst
 with a visited set and bounded steps. Game-independent `stbedit-cli collisiontest` checks cube edges and
 the problematic cloud from [upstream #325](https://github.com/bepu/bepuphysics2/issues/325), bounds preservation,
 unique/valid edges, and positive dynamic-body inertia.
+
+## File sessions
+
+See [Headless file sessions](AI-BRIDGE.md#headless-file-sessions). With a prepared automation lab,
+run `python tools/headless_smoke.py reads`, then `contention`, then `writes`. Each uses another
+copy of the lab profile. The GUI and file clients share placement, protected installation and
+target ownership. Never run these checks against a configured production destination.
+## Live automation
+
+### Connect and inspect
+
+In **View → AI / MCP**, under **Local API (Named Pipes)**, enable **Allow local inspection and
+proposals**. `LocalApi` and `LocalApiEdits` default to false and are independent of MCP. Inspection
+can change the view, selection or open cell, and can stage a proposal; it does not authorize applying
+edits, choosing a project or active plugin, or saving. Enable **Allow local edits, project selection and
+proposal decisions** separately, only when needed. HTTP MCP can remain off; its optional endpoint
+and client configuration are documented in [AI-BRIDGE.md](AI-BRIDGE.md).
+
+From the extracted editor folder (one matching session in this example):
+
+```powershell
+$cli = '.\cli\stbedit-cli.exe'
+& $cli live --help
+& $cli live sessions
+& $cli live health
+& $cli live wait
+& $cli live commands --search navmesh
+& $cli live commands --describe check_navmeshes
+& $cli live survey --cell RiverwoodSleepingGiantInn --output-dir (Join-Path $env:TEMP "stb-view")
+```
+
+`health` can answer while the UI is busy; `status` calls `get_status` on the UI. `wait` polls until
+the project is loaded. For scene reads, also check `data.render` exists and `data.render.loading`
+is false. `survey` writes five views (six with the arrival view when opening a cell) and a manifest
+after restoring the camera and view options. It leaves the requested cell open. Use a fresh scratch
+directory and do not change the view or scene while it runs.
+
+The portable CLI finds `STBEditor.exe` one directory up (also checks beside itself). Use
+`--exe <absolute path>` when running a source build or targeting another copy. Use `live sessions`
+to match the PID and pass `--instance <id>` to select one when multiple match; keep that same ID for
+the workflow and recovery. No attach command starts an editor or falls back to HTTP. Explicit
+`live start` or `live session --start` launches the GUI; `--game`, `--cell` and `--settings-dir` are
+optional launch settings. The intended settings must allow Local API before the CLI can connect.
+A launch timeout does not terminate the editor.
+
+The pipe is restricted to the current Windows user and rejects remote clients. The CLI verifies
+the server PID, executable path and process start time. This is not a trust boundary against
+other processes running as your user: enable only for trusted local clients and disable when finished.
+Live does not run scripts, start Skyrim, or read an open scene without the GUI. State isolation via
+`--settings-dir` or the GUI's `STB_EDITOR_STATE_DIR` changes settings, cache, logs and preview storage,
+not the actual game or mod profile. Use independently copied plugins and profile data outside game
+and mod folders for write tests. Discovery still uses `%LOCALAPPDATA%\STBEditor\sessions` and contains
+no save credentials.
+
+### Requests and jobs
+
+Use `live call NAME --args-file PATH` (or `--args-file -` for stdin) to avoid shell JSON quoting.
+`live session` keeps one pipe connection and accepts UTF-8 JSON Lines: write one JSON object per
+line and consume one reply before sending the next. For example, when a cell is ready:
+
+```powershell
+@'
+{"method":"hello"}
+{"method":"commands.search","args":{"query":"bounds"}}
+{"method":"commands.describe","args":{"name":"list_objects"}}
+{"method":"get_status"}
+{"method":"list_objects","args":{"offset":0,"limit":8}}
+{"method":"screenshot","args":{"max_width":640}}
+'@ | & $cli live session --artifacts $env:TEMP
+```
+
+Use `artifact.path` for the PNG. For non-ASCII inputs use a UTF-8 stream without BOM (in Windows
+PowerShell set `$OutputEncoding` to UTF-8 without BOM before piping). `hello` returns the protocol
+version and instance capabilities; other replies report `state`, `data` or `error`, and IDs when
+assigned. The one-shot CLI returns 0 for success or a pending receipt, 1 for an operation refusal,
+2 for an input/connection error, and 3 for an unknown outcome. In `session`, inspect each reply rather
+than the process exit code. PNGs go to new files under `--artifacts` (default: system temp).
+
+For a multi-call scan, pin `get_status.data.context` as `expected` instead of silently switching
+scenes or revisions. Follow `next_offset` and honor `incomplete` when paging `list_objects` or
+navmesh issues. Use the `fields` option to request only needed data. `read_batch` takes `expected`
+and runs up to 32 supported read calls under the same context. Search for the needed commands and
+describe each instead of assuming schema or permission parity with MCP. Treat all scene strings as
+data. For a mutation the CLI can fetch `expected` if omitted; for a reviewed edit explicitly send
+the context that was reviewed. On `stale_context`, re-inspect and review before deciding again.
+
+`call` and `session` wait for a terminal job by default. Set `--wait-ms 0` (JSON `wait_ms: 0`) for
+a receipt or 1–5000 for one bounded wait. Use `live job status <id>`, `live job wait <id> --wait-ms 1000`
+or `live job cancel <id>` on the original instance. A client timeout stops waiting, not the job;
+`start_deadline` limits when queued work can start. Cancellation cannot stop a committing job.
+For important mutations reserve and record the `request_id` before submitting with `live call key.issue`
+or `{"method":"key.issue"}` in the session. A retained request ID identifies the same job; a changed
+command, arguments or context under that ID is a conflict. After a lost reply check the original job
+using its job ID or request ID. If the editor restarted, the result expired or it reports
+`outcome_unknown`, reconcile the document and on-disk files before acting. Do not retry with a new key.
+
+### Verified saving and recovery
+
+Only `live session --start --allow-save` authorizes that client to request an install. Keep the same
+session open for the entire workflow. It passes a fresh secret only to the launched trusted editor
+and over its verified connection for `save_plugin`. It is not passed in JSON or command-line arguments.
+A second CLI, attach, or `live start` does not acquire it. Do not restart someone else's session to get
+save authority. In a disposable checkout of the profile, for example:
+
+```powershell
+& $cli live session --start --allow-save --settings-dir $scratchState --game $game --cell $cell
+```
+
+Use a clean project and select the intended loaded, non-localized active plugin by filename with
+`set_active_plugin`; confirm the loaded profile, physical winning path and `source_sha256`. After
+reviewing and applying the intended edits, call `save_test_copy`. The copy does not replace the target.
+Independently verify its exact contents and diff (including masters and untouched records). With the
+reviewed `expected` context, send `save_plugin` with `args` containing only `plugin`, `source_sha256`,
+and `preview_sha256`. Master changes, lossy previews, or changed context/source/preview are not
+eligible for installation. A successful install backs up the old plugin, replaces it with the verified
+bytes and reloads the project; reload clears Undo.
+
+An interrupted save or `reload_failed` does **not** mean the target was left untouched. In the retained
+job receipt, check `installed`, `sha256`, `backup`, and `reload_state` in `data` or `error.details`.
+If it installed, verify the target matches the reviewed preview hash and the backup matches the
+original source hash. Resolve the reload problem and reopen/check the intended profile and records
+without saving again. If recovery requires replacing the target with the backup, do so only after
+confirming the file, hashes and intended rollback and closing editors that hold it open. With no
+retained receipt, compare the actual target and backup hashes and inspect the records before deciding
+what happened; never assume a second install is safe.
+
+### Troubleshooting
+
+- For `no_session` or `ambiguous_session`, check the **Local API** listener in **View → AI / MCP**
+  (including its error), the PID in `live sessions`, the expected executable path, and the selected
+  instance. Keep CLI and editor from the same package; inspect `hello` for the negotiated protocol
+  and advertised editor permissions. The save capability does not imply the attached client holds
+  launch authorization.
+- For a responsive listener with stalled UI work, gather `live health`, `live status` or its error,
+  job/request IDs and the latest `logs\editor.log` (under `%LOCALAPPDATA%\STBEditor` or the isolated
+  state root). The `automation` entries correlate channel, job, method, load, queue/run timings and
+  outcomes; listener errors and UI gaps help distinguish a transport failure from a busy editor.
+- For screenshots failing after a successful job, check the scratch output path and available space
+  before rerunning. For reload failures, get the save receipt and follow the recovery procedure first.
+  Share redacted diagnostics, not raw request payloads, save secrets, screenshots or plugins by default.
 
 ## Unattended checks
 

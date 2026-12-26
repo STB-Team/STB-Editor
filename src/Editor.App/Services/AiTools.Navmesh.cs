@@ -1,10 +1,8 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Mutagen.Bethesda.Plugins;
-using Mutagen.Bethesda.Skyrim;
 using StbEditor.Core;
 using StbEditor.Render;
-using ToolResult = StbEditor.App.Services.AiBridge.ToolResult;
 
 namespace StbEditor.App.Services;
 
@@ -46,32 +44,7 @@ internal static partial class AiTools
             Schema(("edited_only", "boolean", "true: edited loaded navmeshes; false: all navmeshes of the open interior or centre cell (default true)", false)), true, FinalizeNavmeshes),
     ];
 
-    private static bool NavmeshPage(JsonElement a, string offsetName, string limitName, int defaultLimit, int maxLimit,
-        out int offset, out int limit)
-    {
-        // A zero limit is useful to omit one of get_navmesh's independent pages.
-        offset = 0;
-        limit = defaultLimit;
-        return a.ValueKind == JsonValueKind.Object
-            && (!a.TryGetProperty(offsetName, out var o) || (o.ValueKind == JsonValueKind.Number && o.TryGetInt32(out offset) && offset >= 0))
-            && (!a.TryGetProperty(limitName, out var l) || (l.ValueKind == JsonValueKind.Number && l.TryGetInt32(out limit) && limit >= 0 && limit <= maxLimit));
-    }
-
-    private static int NavmeshPageEnd(int count, int offset, int limit) => Math.Min(offset, count) + Math.Min(Math.Max(count - offset, 0), limit);
-
-    private static int? NavmeshNextOffset(int count, int end, int limit) => limit > 0 && end < count ? end : null;
-
-    private static JsonObject NavmeshSummary(NavmeshView view) => new()
-    {
-        ["form_key"] = view.Key.ToString(),
-        ["cell"] = view.Cell.ToString(),
-        ["worldspace"] = view.World?.ToString(),
-        ["vertex_count"] = view.Record.Data!.Vertices.Count,
-        ["triangle_count"] = view.Record.Data.Triangles.Count,
-        ["edge_link_count"] = view.Record.Data.EdgeLinks.Count,
-    };
-
-    private static string? NavmeshFilter(EditorApp app, JsonElement a, out List<NavmeshView> found)
+    private static string? NavmeshFilter(EditorApp app, JsonElement a, out IReadOnlyList<NavmeshView> found)
     {
         found = [];
         var window = app.RenderWindow;
@@ -79,113 +52,33 @@ internal static partial class AiTools
         FormKey? cell = null, navmesh = null;
         if (Str(a, "cell") is { } cellId && (cell = Key(app, cellId)) is null) return $"no such cell: {cellId}";
         if (Str(a, "navmesh") is { } navmeshId && (navmesh = Key(app, navmeshId)) is null) return $"no such navmesh: {navmeshId}";
-        found = window.Scene!.Navmeshes.Where(n => n.Record.Data is not null && (cell is null || n.Cell == cell) && (navmesh is null || n.Key == navmesh))
-            .OrderBy(n => n.Key.ModKey.FileName.String, StringComparer.OrdinalIgnoreCase).ThenBy(n => n.Key.ID).ToList();
+        found = SceneNavmeshDescription.Filter(window.Scene!, cell, navmesh);
         if (navmesh is not null && found.Count == 0) return $"navmesh {navmesh} is not loaded for this filter";
         return null;
     }
 
     private static Task<ToolResult> ListNavmeshes(EditorApp app, JsonElement a)
     {
-        if (!NavmeshPage(a, "offset", "limit", 100, 500, out var offset, out var limit)) return Fail("offset must be nonnegative and limit 0..500 (integers)");
+        if (!SceneNavmeshDescription.TryPage(a, "offset", "limit", 100, 500, out var page)) return Fail("offset must be nonnegative and limit 0..500 (integers)");
         if (NavmeshFilter(app, a, out var meshes) is { } error) return Fail(error);
-        var list = new JsonArray();
-        var end = NavmeshPageEnd(meshes.Count, offset, limit);
-        for (var i = offset; i < end; i++) list.Add(NavmeshSummary(meshes[i]));
-        return Ok(new JsonObject
-        {
-            ["cell"] = app.RenderWindow.LoadedCell?.ToString(), ["count"] = meshes.Count,
-            ["offset"] = offset, ["next_offset"] = NavmeshNextOffset(meshes.Count, end, limit), ["navmeshes"] = list,
-        });
+        return Ok(SceneNavmeshDescription.List(app.RenderWindow.LoadedCell, meshes, page));
     }
 
     private static Task<ToolResult> GetNavmesh(EditorApp app, JsonElement a)
     {
         if (Str(a, "navmesh") is not { Length: > 0 }) return Fail("navmesh is required");
-        if (!NavmeshPage(a, "vertex_offset", "vertex_limit", 200, 1000, out var vertexOffset, out var vertexLimit)
-            || !NavmeshPage(a, "triangle_offset", "triangle_limit", 200, 1000, out var triangleOffset, out var triangleLimit))
+        if (!SceneNavmeshDescription.TryPage(a, "vertex_offset", "vertex_limit", 200, 1000, out var vertices)
+            || !SceneNavmeshDescription.TryPage(a, "triangle_offset", "triangle_limit", 200, 1000, out var triangles))
             return Fail("vertex/triangle offsets must be nonnegative and limits 0..1000 (integers)");
         if (NavmeshFilter(app, a, out var meshes) is { } error) return Fail(error);
-        var view = meshes[0];
-        var data = view.Record.Data!;
-        Dictionary<FormKey, NavmeshView>? loaded = null;
-        var vertices = new JsonArray();
-        var vertexEnd = NavmeshPageEnd(data.Vertices.Count, vertexOffset, vertexLimit);
-        for (var i = vertexOffset; i < vertexEnd; i++)
-        {
-            var p = data.Vertices[i];
-            vertices.Add(new JsonObject { ["index"] = i, ["position"] = new JsonArray(p.X, p.Y, p.Z) });
-        }
-
-        JsonObject? Edge(INavmeshTriangleGetter t, int index, NavmeshTriangle.Flag flag)
-        {
-            if (!t.Flags.HasFlag(flag))
-                return index < 0 ? null : new JsonObject { ["kind"] = "local", ["triangle_index"] = index, ["target_in_range"] = index < data.Triangles.Count };
-            var edge = new JsonObject { ["kind"] = "external", ["edge_link_index"] = index };
-            if (index < 0 || index >= data.EdgeLinks.Count)
-            {
-                edge["valid_edge_link"] = false;
-                return edge;
-            }
-            var link = data.EdgeLinks[index];
-            edge["valid_edge_link"] = true;
-            edge["navmesh"] = link.Mesh.FormKey.ToString();
-            edge["triangle_index"] = link.TriangleIndex;
-            loaded ??= app.RenderWindow.Scene!.Navmeshes.ToDictionary(n => n.Key);
-            var target = loaded.GetValueOrDefault(link.Mesh.FormKey)?.Record.Data;
-            edge["target_loaded"] = target is not null;
-            if (target is not null) edge["target_in_range"] = link.TriangleIndex >= 0 && link.TriangleIndex < target.Triangles.Count;
-            return edge;
-        }
-
-        var tris = new JsonArray();
-        var triangleEnd = NavmeshPageEnd(data.Triangles.Count, triangleOffset, triangleLimit);
-        for (var i = triangleOffset; i < triangleEnd; i++)
-        {
-            var t = data.Triangles[i];
-            var v = t.Vertices;
-            tris.Add(new JsonObject
-            {
-                ["index"] = i, ["vertices"] = new JsonArray(v.X, v.Y, v.Z), ["flags"] = (int)t.Flags, ["flag_names"] = t.Flags.ToString(),
-                ["edges"] = new JsonArray(Edge(t, t.EdgeLink_0_1, NavmeshTriangle.Flag.EdgeLink_0_1),
-                    Edge(t, t.EdgeLink_1_2, NavmeshTriangle.Flag.EdgeLink_1_2), Edge(t, t.EdgeLink_2_0, NavmeshTriangle.Flag.EdgeLink_2_0)),
-            });
-        }
-        var result = NavmeshSummary(view);
-        result["vertex_offset"] = vertexOffset;
-        result["vertex_next_offset"] = NavmeshNextOffset(data.Vertices.Count, vertexEnd, vertexLimit);
-        result["vertices"] = vertices;
-        result["triangle_offset"] = triangleOffset;
-        result["triangle_next_offset"] = NavmeshNextOffset(data.Triangles.Count, triangleEnd, triangleLimit);
-        result["triangles"] = tris;
-        return Ok(result);
+        return Ok(SceneNavmeshDescription.Get(app.RenderWindow.Scene!, meshes[0], vertices, triangles));
     }
 
     private static Task<ToolResult> CheckNavmeshes(EditorApp app, JsonElement a)
     {
-        if (!NavmeshPage(a, "offset", "limit", 100, 500, out var offset, out var limit)) return Fail("offset must be nonnegative and limit 0..500 (integers)");
+        if (!SceneNavmeshDescription.TryPage(a, "offset", "limit", 100, 500, out var page)) return Fail("offset must be nonnegative and limit 0..500 (integers)");
         if (NavmeshFilter(app, a, out var meshes) is { } error) return Fail(error);
-        var errorsOnly = Bool(a, "errors_only") == true;
-        int errors = 0, warnings = 0, count = 0;
-        var list = new JsonArray();
-        foreach (var mesh in meshes)
-            foreach (var issue in NavmeshCheck.Check(mesh.Record.Data!))
-            {
-                if (issue.Error) errors++; else warnings++;
-                if (errorsOnly && !issue.Error) continue;
-                if (count++ < offset || list.Count >= limit) continue;
-                list.Add(new JsonObject
-                {
-                    ["navmesh"] = mesh.Key.ToString(), ["cell"] = mesh.Cell.ToString(),
-                    ["triangle_index"] = issue.Triangle, ["vertex_index"] = issue.Vertex,
-                    ["severity"] = issue.Error ? "error" : "warning", ["problem"] = issue.Problem, ["detail"] = issue.Detail,
-                });
-            }
-        return Ok(new JsonObject
-        {
-            ["mesh_count"] = meshes.Count, ["errors"] = errors, ["warnings"] = warnings,
-            ["count"] = count, ["offset"] = offset, ["next_offset"] = NavmeshNextOffset(count, NavmeshPageEnd(count, offset, limit), limit), ["issues"] = list,
-        });
+        return Ok(SceneNavmeshDescription.Check(meshes, Bool(a, "errors_only") == true, page));
     }
 
     private static bool NavmeshSetting(JsonElement a, string name, float fallback, float min, float max, out float value)
@@ -213,10 +106,12 @@ internal static partial class AiTools
             CellSize = size, CellHeight = size / 2,
             KeepUnreachedArea = Bool(a, "keep_unreached") == true || !window.Scene!.IsInterior ? defaults.KeepUnreachedArea : 0,
         };
-        return window.GenerateAiNavmesh(app, settings) ? Ok(NavmeshGenerationStatus(app)) : Fail("could not start generation for the open cell; see the editor log");
+        if (!window.GenerateAiNavmesh(app, settings)) return Fail("could not start generation for the open cell; see the editor log");
+        if (!app.Bridge.Executor.IsPipe) return Ok(NavmeshGenerationStatus(app));
+        return window.WaitForGeneration();
     }
 
-    private static JsonObject NavmeshGenerationStatus(EditorApp app)
+    internal static JsonObject NavmeshGenerationStatus(EditorApp app)
     {
         var window = app.RenderWindow;
         return new JsonObject

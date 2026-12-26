@@ -108,6 +108,10 @@ public sealed class Workspace : IDisposable
         {
             try
             {
+                // An unsupported filesystem can still be read, but cannot prove a later edit
+                // targets the same source. Snapshot before reading headers, overlays or catalogs.
+                try { plugin.LoadedStamp = FileStamp.Read(plugin.Location.Path); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                 plugin.Header = PluginHeader.Read(plugin.Location.Path);
             }
             catch (Exception ex)

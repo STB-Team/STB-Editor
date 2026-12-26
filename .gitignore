@@ -5,6 +5,7 @@ dist/
 *.user
 .vs/
 .vscode/
+__pycache__/
 .idea/
 
 # Screenshots and dumps from local checks

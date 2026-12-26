@@ -1,7 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using StbEditor.Render;
-using ToolResult = StbEditor.App.Services.AiBridge.ToolResult;
 
 namespace StbEditor.App.Services;
 
@@ -19,7 +18,7 @@ internal static partial class AiTools
                 ("highlight_actors", "boolean", "tint NPCs and creatures", false),
                 ("particles", "boolean", "show particles", false),
                 ("animate", "boolean", "animate effects", false),
-                ("shading", "string", "Lit, Unlit, Normals or Untextured", false)), false, SetViewOptions),
+                ("shading", "string", "Lit, Unlit, Normals or Untextured", false)), false, SetViewOptions) { Mutates = true },
     ];
 
     private static Task<ToolResult> SetViewOptions(EditorApp app, JsonElement args)

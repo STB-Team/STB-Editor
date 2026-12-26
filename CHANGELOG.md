@@ -2,8 +2,18 @@
 
 Each `## <version>` section is the release description on GitHub (see the Release section of `docs/DEVELOPING.md`).
 
-## Unreleased
+## 0.78.0
 
+- Headless file sessions read multiple cells without opening the GUI. Explicit write permissions
+  allow atomic placement, Undo and checked installation. The GUI and file sessions coordinate
+  ownership of the same destination, including when it is reached by another path.
+
+- The Windows x64 portable archive includes `cli/stbedit-cli.exe` with its own .NET runtime.
+  Existing diagnostic commands remain available; neither the GUI nor the CLI needs system .NET.
+- `stbedit-cli live` can inspect the open editor, capture PNGs, review proposals and work with
+  edits through a local Windows pipe. Live has separate inspection and edit permissions, job tracking
+  for interrupted requests, and an explicitly authorized save workflow with a verified preview and
+  backup. HTTP MCP remains optional; Live does not run arbitrary scripts.
 - MCP can open projects, choose an existing plugin (default `STB.esp`), decide proposals and
   save a verified preview with a backup. Saving requires an additional per-launch token.
   Batch placements accept externally allocated local object IDs.

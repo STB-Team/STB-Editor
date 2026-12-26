@@ -27,18 +27,12 @@
     <ProjectReference Include="..\Editor.Render\Editor.Render.csproj" />
     <ProjectReference Include="..\Editor.Nif\Editor.Nif.csproj" />
     <ProjectReference Include="..\Editor.Core\Editor.Core.csproj" />
+    <ProjectReference Include="..\Editor.Automation\Editor.Automation.csproj" />
   </ItemGroup>
   <!-- The SDK apphost supports a relative managed DLL path; keep the real runtime beside that DLL.
        Normal build/publish output stays unchanged unless package.ps1 requests the portable layout. -->
-  <Target Name="CreatePortableHost" AfterTargets="Publish"
-          DependsOnTargets="_GetAppHostPaths;_GetAppHostCreationConfiguration"
-          Condition="'$(PortableLayout)' == 'true'">
-    <CreateAppHost AppHostSourcePath="$(AppHostSourcePath)"
-                   AppHostDestinationPath="$(PublishDir)../$(AssemblyName).exe"
-                   AppBinaryName="app/$(AssemblyName)$(TargetExt)"
-                   IntermediateAssembly="@(IntermediateAssembly->'%(FullPath)')"
-                   WindowsGraphicalUserInterface="$(_UseWindowsGraphicalUserInterface)"
-                   DisableCetCompat="$(_DisableCetCompat)" />
+  <Target Name="CreatePortableHost" AfterTargets="Publish" DependsOnTargets="_GetAppHostPaths;_GetAppHostCreationConfiguration" Condition="'$(PortableLayout)' == 'true'">
+    <CreateAppHost AppHostSourcePath="$(AppHostSourcePath)" AppHostDestinationPath="$(PublishDir)../$(AssemblyName).exe" AppBinaryName="app/$(AssemblyName)$(TargetExt)" IntermediateAssembly="@(IntermediateAssembly->'%(FullPath)')" WindowsGraphicalUserInterface="$(_UseWindowsGraphicalUserInterface)" DisableCetCompat="$(_DisableCetCompat)" />
     <Delete Files="$(PublishDir)$(AssemblyName).exe" />
   </Target>
 </Project>

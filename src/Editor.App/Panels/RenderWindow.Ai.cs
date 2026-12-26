@@ -189,6 +189,13 @@ internal sealed partial class RenderWindow
         return created;
     }
 
+    internal void SelectForInspection(EditorApp app, IReadOnlyList<SceneObject> objects)
+    {
+        SelectObjects(objects);
+        app.Select(objects.Count == 0 ? null : objects[0].Reference);
+        _lastSyncedSelection = app.SelectionVersion;
+    }
+
     public void SelectObjects(IEnumerable<SceneObject> objects)
     {
         _selection.Clear();

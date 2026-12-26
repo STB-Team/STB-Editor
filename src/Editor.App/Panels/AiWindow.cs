@@ -12,7 +12,7 @@ namespace StbEditor.App.Panels;
 /// </summary>
 internal sealed class AiWindow
 {
-    private bool _open;
+    private bool _open = Environment.GetCommandLineArgs().Contains("--show-ai");
 
     public void Show() => _open = true;
 
@@ -31,6 +31,27 @@ internal sealed class AiWindow
     public static void DrawSwitches(EditorApp app)
     {
         var settings = app.Settings;
+        ImGui.SeparatorText(T("Local API (Named Pipes)"));
+        var local = settings.LocalApi;
+        if (ImGui.Checkbox(T("Allow local inspection and proposals"), ref local))
+        {
+            settings.LocalApi = local;
+            settings.Save();
+        }
+        var write = settings.LocalApiEdits;
+        ImGui.BeginDisabled(!local && !write);
+        if (ImGui.Checkbox(T("Allow local edits, project selection and proposal decisions"), ref write))
+        {
+            settings.LocalApiEdits = write;
+            settings.Save();
+        }
+        ImGui.EndDisabled();
+        var api = app.Bridge.Local;
+        if (api.Running) ImGui.TextColored(Theme.Accent, TF($"Listening: {api.Instance}"));
+        else if (api.Error is { } problem) ImGui.TextColored(Theme.Error, problem);
+        else ImGui.TextDisabled(T("Off"));
+        if (app.Bridge.SaveEnabled && local && write) ImGui.TextWrapped(T("Clients with the launch token can save verified plugins. Saving resets Undo."));
+        ImGui.SeparatorText(T("MCP connection"));
         var on = settings.AiBridge;
         if (ImGui.Checkbox(T("Enable local AI / MCP bridge"), ref on)) { settings.AiBridge = on; settings.Save(); }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip(T("Compatible MCP clients on this computer can inspect the live editor, capture the viewport, move the camera, select objects and propose edits. No model or Claude CLI is required by the bridge. Only local programs can connect."));
@@ -52,7 +73,6 @@ internal sealed class AiWindow
         var status = app.Bridge.Status;
         ImGui.TextColored(app.Bridge.Running ? Theme.Accent : status.StartsWith("error", StringComparison.Ordinal) ? Theme.Error : Theme.TextDim,
             app.Bridge.Running ? TF($"Listening: {status}") : status == "off" ? T("Off") : status);
-        ImGui.SeparatorText(T("MCP connection"));
         var endpoint = Endpoint(settings.AiBridgePort);
         ImGui.TextUnformatted(endpoint);
         ImGui.SameLine();

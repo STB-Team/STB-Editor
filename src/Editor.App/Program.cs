@@ -3,6 +3,7 @@ using StbEditor.App.Graphics;
 using StbEditor.App.Platform;
 using StbEditor.App.Services;
 using StbEditor.App.Ui;
+using StbEditor.Core;
 using Vortice.Mathematics;
 
 namespace StbEditor.App;
@@ -36,6 +37,7 @@ internal static class Program
 
     private static int Run(CommandLine options)
     {
+        using var targetProtocol = RegisterTargetProtocol();
         Win32.SetProcessDpiAwarenessContext(Win32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
         var settings = Settings.Load();
@@ -52,7 +54,7 @@ internal static class Program
 
         Log.Info($"STB Editor {typeof(Program).Assembly.GetName().Version} on {graphics.AdapterName}");
 
-        using var editor = new EditorApp(settings, imgui, graphics, options);
+        using var editor = new EditorApp(settings, imgui, graphics, options, targetProtocol is not null);
 
         window.MessageFilter = imgui.HandleMessage;
         window.Resized += graphics.Resize;
@@ -66,7 +68,7 @@ internal static class Program
 
         while (window.PumpMessages())
         {
-            if (window.IsMinimized)
+            if (window.IsMinimized && !editor.IsBusy)
             {
                 MainWindow.WaitForInput(100);
                 continue;
@@ -123,6 +125,16 @@ internal static class Program
         settings.Save();
         Log.Info("exit");
         return 0;
+    }
+
+    private static IDisposable? RegisterTargetProtocol()
+    {
+        try { return TargetLease.RegisterGui(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
+        {
+            Log.Warn($"target ownership is unavailable; starting without an editable target: {ex.Message}");
+            return null;
+        }
     }
 
     /// <summary>

@@ -115,6 +115,23 @@ internal sealed partial class RenderWindow
     private void FinishNavmeshGeneration(EditorApp app)
     {
         if (_navGen is not { IsCompleted: true } task) return;
+        try { CommitGeneration(app, task); }
+        finally
+        {
+            if (_generationReply is { } reply)
+            {
+                _generationReply = null;
+                reply.TrySetResult(ToolResult.Json(AiTools.NavmeshGenerationStatus(app)) with { IsError = NavmeshGenerationState != "completed" });
+            }
+        }
+    }
+
+    private TaskCompletionSource<ToolResult>? _generationReply;
+    internal Task<ToolResult> WaitForGeneration() =>
+        (_generationReply = new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+
+    private void CommitGeneration(EditorApp app, Task<GeneratedNavmesh> task)
+    {
         _navGen = null;
         var guard = _navGenCommitGuard;
         _navGenCommitGuard = null;

@@ -8,6 +8,7 @@ using StbEditor.App.Services;
 using StbEditor.App.Ui;
 using StbEditor.Render;
 using StbEditor.Data;
+using StbEditor.Core;
 using static StbEditor.App.Ui.Loc;
 
 namespace StbEditor.App;
@@ -19,6 +20,7 @@ internal sealed class EditorApp : IDisposable
     private readonly ImGuiLayer _imgui;
     private readonly GraphicsDevice _graphics;
     private readonly CommandLine _options;
+    private readonly bool _canClaimTargets;
     private readonly List<Panel> _panels;
     private DataDialog _dataDialog;
     private readonly ActiveFileDialog _activeDialog;
@@ -35,7 +37,11 @@ internal sealed class EditorApp : IDisposable
     private readonly AiPlacementTest _aiPlacementTest = new();
 
     public SessionLoader? Loader { get; private set; }
-    internal AiTools.VerifiedCopy? VerifiedPreview { get; set; }
+    internal StbEditor.Core.ProtectedSave ProtectedSaves { get; } = new(Path.Combine(AppPaths.Root, "previews"), AppPaths.BackupFolder);
+    private sealed record SaveReload(string Path, bool Installed, string? OwnershipError,
+        ProtectedInstallResult? Receipt, TaskCompletionSource<string?> Outcome);
+    private SaveReload? _saveReload;
+    private TargetLease? _targetLease;
     public EditorSession? Session { get; private set; }
     public Settings Settings => _settings;
     public ImGuiLayer Ui => _imgui;
@@ -105,12 +111,13 @@ internal sealed class EditorApp : IDisposable
     public SpreadsheetWindow Spreadsheets { get; } = new();
     public NewFormDialog NewForm { get; private set; } = null!;
 
-    public EditorApp(Settings settings, ImGuiLayer imgui, GraphicsDevice graphics, CommandLine options)
+    public EditorApp(Settings settings, ImGuiLayer imgui, GraphicsDevice graphics, CommandLine options, bool canClaimTargets)
     {
         _settings = settings;
         _imgui = imgui;
         _graphics = graphics;
         _options = options;
+        _canClaimTargets = canClaimTargets;
 
         RenderWindow = new RenderWindow();
         PreviewPanel = new PreviewPanel();
@@ -178,10 +185,18 @@ internal sealed class EditorApp : IDisposable
 
     public void StartLoading(GameInstall game)
     {
-        CloseSession();
+        if (Document.PendingCount != 0 || Loader is not null || Saver.IsBusy || Saver.AwaitingConfirmation is not null)
+        {
+            _dataDialog.OnFailed(new InvalidOperationException(T("Save the unsaved changes first (Ctrl+S).")));
+            return;
+        }
+
+        ReleaseWorkspace();
+        ReleaseTarget();
         Selected = null;
         _history.Clear();
         _historyIndex = -1;
+        Bridge.BeginLoad();
         Loader = new SessionLoader(game, ExtraPluginPath(), _settings.LoadOnly);
     }
 
@@ -193,9 +208,9 @@ internal sealed class EditorApp : IDisposable
     }
 
     /// <summary>Releases the workspace (and with it every open plugin file).</summary>
-    public void CloseSession()
+    internal void ReleaseWorkspace()
     {
-        VerifiedPreview = null;
+        ProtectedSaves.Reset();
         Session?.Dispose();
         Session = null;
         FormWindows.CloseAll();
@@ -204,8 +219,107 @@ internal sealed class EditorApp : IDisposable
         RenderWindow.DropScene();
     }
 
-    public void SetActivePlugin(StbEditor.Core.ActivePlugin? active)
+    internal void SetActivePlugin(ActivePlugin? active)
     {
+        if (Saver.IsBusy || Saver.AwaitingConfirmation is not null)
+            throw new InvalidOperationException("finish the pending save before changing the active file");
+        if (active is null)
+        {
+            ReleaseTarget();
+            CommitActive(null, null);
+            return;
+        }
+
+        var lease = LeaseFor(active.Path, active.IsNew);
+        try
+        {
+            // Internal scratch/test callers can retarget a copy not present in the workspace.
+            var plugin = Session?.Workspace.Find(active.ModKey);
+            if (!active.IsNew && plugin is not null && SameTarget(plugin.Location.Path, active.Path))
+                RequireLoadedSource(plugin);
+            ProtectedSaves.Reset();
+            CommitActive(active, lease);
+        }
+        finally { if (!ReferenceEquals(lease, _targetLease)) lease.Dispose(); }
+    }
+
+    internal string? SelectActivePlugin(PluginInfo plugin, bool protect = false)
+    {
+        if (Saver.IsBusy || Saver.AwaitingConfirmation is not null)
+            throw new InvalidOperationException("finish the pending save before changing the active file");
+        var session = Session ?? throw new InvalidOperationException("open a project first");
+        if (!session.Workspace.Active.Contains(plugin))
+            throw new InvalidOperationException("choose a plugin from the loaded project");
+        var lease = LeaseFor(plugin.Location.Path, expectedNew: false);
+        try
+        {
+            RequireLoadedSource(plugin);
+            if (protect)
+            {
+                var selection = ProtectedSaves.Select(session.Workspace, plugin, Document);
+                try { RequireLoadedSource(plugin); }
+                catch (InvalidOperationException)
+                {
+                    ProtectedSaves.Reset();
+                    throw;
+                }
+                CommitActive(selection.Active, lease);
+                return selection.SourceHash;
+            }
+
+            var active = ActivePlugin.ForExisting(plugin, session.Game);
+            RequireLoadedSource(plugin);
+            ProtectedSaves.Reset();
+            CommitActive(active, lease);
+            return null;
+        }
+        finally { if (!ReferenceEquals(lease, _targetLease)) lease.Dispose(); }
+    }
+
+    private static void RequireLoadedSource(PluginInfo plugin)
+    {
+        try
+        {
+            if (plugin is { IsLoaded: true, LoadedStamp: { } loaded } && FileStamp.Read(plugin.Location.Path) == loaded) return;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new InvalidOperationException($"cannot verify the loaded source of {plugin.Name}: {ex.Message}", ex);
+        }
+        throw new InvalidOperationException($"the loaded source of {plugin.Name} cannot be verified; reload the project before selecting it");
+    }
+
+    private static bool SameTarget(string first, string second) =>
+        string.Equals(Path.GetFullPath(first), Path.GetFullPath(second), StringComparison.OrdinalIgnoreCase);
+
+    private TargetLease LeaseFor(string path, bool expectedNew)
+    {
+        if (!_canClaimTargets) throw new InvalidOperationException("the editor could not register target ownership; editing a target is disabled");
+        if (_targetLease is not { } current || ActivePlugin is not { } active || !SameTarget(active.Path, path))
+            return TargetLease.Acquire(path, expectedNew);
+        current.Verify();
+        return current;
+    }
+
+    private TargetLease RequireLease(ActivePlugin? active) =>
+        active is not null && ReferenceEquals(ActivePlugin, active) && _targetLease is { } lease ? lease
+            : throw new InvalidOperationException("the active file is no longer owned by this document");
+
+    internal void VerifyTarget(ActivePlugin active) => RequireLease(active).Verify();
+    internal IDisposable? GuardInstallation(ActivePlugin active) => RequireLease(active).GuardInstallation();
+
+    private void ReleaseTarget()
+    {
+        ProtectedSaves.Reset();
+        _targetLease?.Dispose();
+        _targetLease = null;
+        ActivePlugin = null;
+    }
+
+    private void CommitActive(ActivePlugin? active, TargetLease? lease)
+    {
+        if (!ReferenceEquals(_targetLease, lease)) _targetLease?.Dispose();
+        _targetLease = lease;
         ActivePlugin = active;
         _settings.ActivePluginPath = active?.Path;
         _settings.Save();
@@ -215,7 +329,7 @@ internal sealed class EditorApp : IDisposable
     /// <summary>Ctrl+S: into the active file, or ask for one first (as the CK does).</summary>
     public void Save()
     {
-        if (Session is null || Saver.IsBusy) return;
+        if (Session is null || Saver.IsBusy || Saver.AwaitingConfirmation is not null) return;
         if (ActivePlugin is null)
         {
             _activeDialog.Show(saveAfter: true, T("Choose where to save."));
@@ -231,15 +345,30 @@ internal sealed class EditorApp : IDisposable
 
     public void ShowActiveFileDialog(string reason = "") => _activeDialog.Show(saveAfter: false, reason);
 
-    /// <summary>After a save: reload everything (the plugin changed on disk) and come back to the same view.</summary>
-    public void AfterSave(GameInstall game, RenderWindow.ViewState? view, string savedPath)
+    /// <summary>Reload a closed workspace, retaining both the target lease and the document until verified.</summary>
+    internal Task<string?> AfterSave(GameInstall game, RenderWindow.ViewState? view, string path,
+        bool installed, string? installedHash, ProtectedInstallResult? receipt = null)
     {
         _restoreView = view;
-        _settings.ActivePluginPath = savedPath;
-        _settings.Save();
-        Document = new StbEditor.Core.EditDocument();
+        string? ownershipError = null;
+        try
+        {
+            if (installed)
+            {
+                if (receipt?.Error is { } error) throw new InvalidOperationException(error);
+                if (installedHash is null) throw new InvalidOperationException("the installed bytes were not verified");
+                RequireLease(ActivePlugin).Rebind(installedHash);
+            }
+            else RequireLease(ActivePlugin).Verify();
+        }
+        catch (InvalidOperationException ex) { ownershipError = ex.Message; }
+
+        var completion = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _saveReload = new SaveReload(path, installed, ownershipError, receipt, completion);
         Selected = null;
-        Loader = new SessionLoader(game, File.Exists(savedPath) ? savedPath : null, _settings.LoadOnly);
+        Bridge.BeginLoad();
+        Loader = new SessionLoader(game, ExtraPluginPath(), _settings.LoadOnly);
+        return completion.Task;
     }
 
     /// <summary>New base records (duplicates) of the session appear in the catalog, and go again on undo.</summary>
@@ -265,7 +394,7 @@ internal sealed class EditorApp : IDisposable
         }
     }
 
-    public bool? PollClose() => Session is null ? true : _activeDialog.PollClose();
+    public bool? PollClose() => Loader is not null || Saver.IsBusy ? null : _activeDialog.PollClose();
 
     public void Select(FormKey? key, bool addToHistory = true)
     {
@@ -471,13 +600,22 @@ internal sealed class EditorApp : IDisposable
     {
         if (Loader is null || Loader.IsRunning) return;
 
-        if (Loader.Result is { } session)
+        var reload = _saveReload;
+        var loaded = Loader.Result;
+        var reloadError = reload?.OwnershipError;
+        if (loaded is { } session)
         {
             Session = session;
-            Document = new StbEditor.Core.EditDocument();
+            if (reloadError is null && reload?.Receipt is { Installed: true } receipt)
+                reloadError = ProtectedSave.VerifyReload(session.Workspace, receipt);
+            if (reloadError is null)
+                reloadError = ResolveActivePlugin(session, reload);
+
+            var retainEdits = reload is not null && (!reload.Installed || reloadError is not null);
+            if (!retainEdits) Document = new EditDocument();
             RenderWindow.AttachDocument(Document);
-            Document.DraftsChanged += SyncTransientRecords;
-            ResolveActivePlugin(session);
+            if (!retainEdits) Document.DraftsChanged += SyncTransientRecords;
+            else SyncTransientRecords();
             _framesSinceLoad = 0;
             Thumbnails?.Dispose();
             Preview?.Dispose();
@@ -505,34 +643,44 @@ internal sealed class EditorApp : IDisposable
             _dataDialog.OnFailed(error);
         }
 
+        if (loaded is null && reload is not null)
+            reloadError ??= Loader.Error?.Message ?? "reload did not complete";
+        Bridge.EndLoad(loaded is not null);
         Loader = null;
+        _saveReload = null;
+        if (reloadError is not null)
+        {
+            Log.Warn($"active file: {reloadError}");
+            if (reload is not null) _targetLease?.Invalidate();
+            if (reload?.Receipt is null)
+                Saver.ReportError(reload?.Installed == true ? $"The file was installed, but reopening or verifying it failed: {reloadError}" : reloadError);
+        }
+        reload?.Outcome.TrySetResult(reloadError);
     }
 
-    /// <summary>Re-reads the active file after a (re)load so its FormID counter and flags are current.</summary>
-    private void ResolveActivePlugin(EditorSession session)
+    /// <summary>Activate the exact loaded target, never a new MO2 winner with the same filename.</summary>
+    private string? ResolveActivePlugin(EditorSession session, SaveReload? reload)
     {
-        var path = ActivePlugin?.Path ?? _settings.ActivePluginPath;
-        if (path is null) return;
-
-        var plugin = session.Workspace.Active.FirstOrDefault(p => p.Location.Path.Equals(path, StringComparison.OrdinalIgnoreCase))
-            ?? session.Workspace.Active.FirstOrDefault(p => p.Name.Equals(Path.GetFileName(path), StringComparison.OrdinalIgnoreCase));
-
-        if (plugin is null)
-        {
-            // A new plugin not written yet keeps its pending definition; anything else is gone.
-            if (ActivePlugin is not { IsNew: true }) ActivePlugin = null;
-            return;
-        }
+        var path = reload?.Path ?? _settings.ActivePluginPath;
+        if (path is null) return null;
 
         try
         {
-            ActivePlugin = StbEditor.Core.ActivePlugin.ForExisting(plugin, session.Game);
-            Log.Info($"active file: {plugin.Name} (next FormID {ActivePlugin.NextObjectId:X6})");
+            var plugin = session.Workspace.Active.FirstOrDefault(p => SameTarget(p.Location.Path, path));
+            if (reload is { Installed: false } && ActivePlugin is { } active)
+            {
+                VerifyTarget(active);
+                if (!active.IsNew)
+                    RequireLoadedSource(plugin ?? throw new InvalidOperationException("the original active plugin is no longer loaded"));
+                // Keep the FormID allocator that owns the pending drafts.
+                return null;
+            }
+            SelectActivePlugin(plugin ?? throw new InvalidOperationException($"the original active file is no longer loaded: {path}"));
+            return null;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            Log.Warn($"active file {plugin.Name}: {ex.Message}");
-            ActivePlugin = null;
+            return ex.Message;
         }
     }
 
@@ -567,9 +715,13 @@ internal sealed class EditorApp : IDisposable
         var dialogIndex = Array.IndexOf(cliArgs, "--dialog");
         if (dialogIndex >= 0 && dialogIndex + 2 < cliArgs.Length)
         {
-            SetActivePlugin(StbEditor.Core.ActivePlugin.ForNew(cliArgs[dialogIndex + 2], true, false, Session.Game, Session.Workspace.DefaultEncoding));
-            if (cliArgs[dialogIndex + 1] == "newworld") _newRecordDialog.ShowWorldspace();
-            else _newRecordDialog.ShowInteriorCell();
+            try
+            {
+                SetActivePlugin(StbEditor.Core.ActivePlugin.ForNew(cliArgs[dialogIndex + 2], true, false, Session.Game, Session.Workspace.DefaultEncoding));
+                if (cliArgs[dialogIndex + 1] == "newworld") _newRecordDialog.ShowWorldspace();
+                else _newRecordDialog.ShowInteriorCell();
+            }
+            catch (InvalidOperationException ex) { Saver.ReportError(ex.Message); }
         }
 
         // --psys <name>: only particle systems with that name, in the Preview too (debugging effects).
@@ -2521,7 +2673,7 @@ internal sealed class EditorApp : IDisposable
     private System.Numerics.Vector2 _placeMouse;
     private (System.Numerics.Vector3 Position, float Z) _placeStart;
     private Vector3 _placeStartRotation;
-    private Task<AiBridge.ToolResult>? _placeApiTask;
+    private Task<ToolResult>? _placeApiTask;
     private string? _placeApiId;
 
     /// <summary>
@@ -2551,12 +2703,9 @@ internal sealed class EditorApp : IDisposable
             case 6 when _placeApiTask is { IsCompleted: true }:
             {
                 var result = _placeApiTask.GetAwaiter().GetResult();
-                if (result.IsError) throw new InvalidOperationException("autotest-place: MCP status failed");
-                var text = result.Content[0]?["text"]?.GetValue<string>()
-                    ?? throw new InvalidOperationException("autotest-place: MCP status has no text");
-                var status = System.Text.Json.Nodes.JsonNode.Parse(text);
-                _placeApiId = status?["render"]?["selection"]?[0]?["ref_id"]?.GetValue<string>()
-                    ?? throw new InvalidOperationException("autotest-place: MCP status has no selected draft reference");
+                if (result.IsError) throw new InvalidOperationException("autotest-place: get_status failed");
+                _placeApiId = result.Data?["render"]?["selection"]?[0]?["ref_id"]?.GetValue<string>()
+                    ?? throw new InvalidOperationException("autotest-place: get_status has no selected draft reference");
                 Select(_placed!.Base);
                 RenderWindow.SelectObjects([]);
                 _placeApiTask = AiTools.All.First(tool => tool.Name == "select").Run(this,
@@ -2567,7 +2716,7 @@ internal sealed class EditorApp : IDisposable
             case 7 when _placeApiTask is { IsCompleted: true }:
                 if (_placeApiTask.GetAwaiter().GetResult().IsError
                     || RenderWindow.SelectedObjects.Count != 1 || Selected != _placed!.Reference)
-                    throw new InvalidOperationException("autotest-place: the MCP draft reference ID cannot select the created reference");
+                    throw new InvalidOperationException("autotest-place: the draft reference ID cannot select the created reference");
                 Log.Info($"autotest-place: MCP draft id {_placeApiId} selects {_placed.Reference}");
                 _placeApiTask = null;
                 _placeStage = 1;
@@ -3918,7 +4067,7 @@ internal sealed class EditorApp : IDisposable
         return frames > 5;
     }
 
-    public bool ConfirmClose() => Document.PendingCount == 0;
+    public bool ConfirmClose() => Loader is null && !Saver.IsBusy && Document.PendingCount == 0;
 
     private void DrawMainMenu()
     {
@@ -4128,5 +4277,6 @@ internal sealed class EditorApp : IDisposable
         RenderWindow.Shutdown();
         Loader?.Cancel();
         Session?.Dispose();
+        ReleaseTarget();
     }
 }

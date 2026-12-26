@@ -4,7 +4,6 @@ using System.Text.Json.Nodes;
 using Mutagen.Bethesda.Plugins;
 using StbEditor.App.Panels;
 using StbEditor.Render;
-using ToolResult = StbEditor.App.Services.AiBridge.ToolResult;
 
 namespace StbEditor.App.Services;
 
@@ -12,25 +11,37 @@ internal static partial class AiTools
 {
     private static readonly Tool[] GeometryTools =
     [
-        new("get_object_bounds", "World-space axis-aligned bounds and sizes of loaded references (all static-collection parts), from transformed render vertices and decoded NIF Havok collision separately. No guessed bounds for markers or unavailable assets. Requests only the specified models; retry pending ones. Reports view-hidden/disabled state. Includes the placed model, not a BOS preview.",
-            Schema(("ref_ids", "strings", "Loaded reference IDs (max 128 per call)", true)), false, GetObjectBounds),
+        ForLive(new("get_object_bounds", "World-space axis-aligned bounds and sizes of loaded references (all static-collection parts), from transformed render vertices and decoded NIF Havok collision separately. No guessed bounds for markers or unavailable assets. Requests only the specified models; retry pending ones. Reports view-hidden/disabled state. Includes the placed model, not a BOS preview.",
+            Schema(("ref_ids", "strings", "Loaded reference IDs (max 128 per call)", true)), false, GetObjectBounds), s =>
+            {
+                var ids = s["properties"]!["ref_ids"]!;
+                ids["minItems"] = 1;
+                ids["maxItems"] = 128;
+            }),
 
-        new("raycast", "Nearest surface on decoded NIF Havok collision or loaded LAND terrain along a world-space ray. Optionally also uses fixed opaque render triangles for models without decoded collision (explicitly labelled render_fallback). Not the game's live Havok simulation; a miss is not proof of empty space beyond loaded/readable geometry. Ignores deleted and initially-disabled objects, actors, water and editor markers.",
+        ForLive(new("raycast", "Nearest surface on decoded NIF Havok collision or loaded LAND terrain along a world-space ray. Optionally also uses fixed opaque render triangles for models without decoded collision (explicitly labelled render_fallback). Not the game's live Havok simulation; a miss is not proof of empty space beyond loaded/readable geometry. Ignores deleted and initially-disabled objects, actors, water and editor markers.",
             Schema(("origin", "vector", "Ray origin [x,y,z]", true), ("direction", "vector", "Nonzero ray direction [x,y,z], normalized by the tool", true),
                    ("max_distance", "number", "Positive world-unit distance (default 8192, max 1000000)", false),
                    ("exclude_ref_ids", "strings", "References to ignore, e.g. the object being placed", false),
                    ("visible_only", "boolean", "Respect the view's object/layer/cell and terrain visibility filters (default true; not camera/frustum culling)", false),
                    ("include_render_fallback", "boolean", "Allow fixed opaque render triangles where no collision was decoded (default false; not physical collision)", false)),
-            false, (app, a) => GetGeometryRay(app, a, down: false)),
+            false, (app, a) => GetGeometryRay(app, a, down: false)), LimitRayDistance),
 
-        new("get_surface_height", "Highest surface below [x,y,z] in the loaded scene, casting straight down. Returns hit Z (height), point, normal, reference/terrain ID and geometry source. Use a Z above the desired floor, but below ceilings; excludes deleted/initially-disabled references, actors, water and markers. A miss can mean geometry is not loaded or supported.",
+        ForLive(new("get_surface_height", "Highest surface below [x,y,z] in the loaded scene, casting straight down. Returns hit Z (height), point, normal, reference/terrain ID and geometry source. Use a Z above the desired floor, but below ceilings; excludes deleted/initially-disabled references, actors, water and markers. A miss can mean geometry is not loaded or supported.",
             Schema(("position", "vector", "World [x,y,z] to cast down from (not just XY)", true),
                    ("max_distance", "number", "Positive world-unit distance below Z (default 8192, max 1000000)", false),
                    ("exclude_ref_ids", "strings", "References to ignore (e.g. the object being placed)", false),
                    ("visible_only", "boolean", "Respect the view's object/layer/cell and terrain visibility filters (default true)", false),
                    ("include_render_fallback", "boolean", "Allow fixed opaque render triangles for models without decoded collision (default false; explicitly labelled render_fallback)", false)),
-            false, (app, a) => GetGeometryRay(app, a, down: true)),
+            false, (app, a) => GetGeometryRay(app, a, down: true)), LimitRayDistance),
     ];
+
+    private static void LimitRayDistance(JsonObject schema)
+    {
+        var distance = schema["properties"]!["max_distance"]!;
+        distance["exclusiveMinimum"] = 0;
+        distance["maximum"] = 1_000_000;
+    }
 
     private static JsonObject? GeometryBoundsJson(SceneGeometry.Bounds? bounds, string source) => bounds is { } b ? new JsonObject
     {

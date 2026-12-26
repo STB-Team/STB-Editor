@@ -7,7 +7,9 @@ namespace StbEditor.App.Services;
 
 internal static class AppPaths
 {
-    public static string Root { get; } = Path.Combine(
+    public static string Root { get; } =
+        Environment.GetEnvironmentVariable("STB_EDITOR_STATE_DIR") is { } path && Path.IsPathFullyQualified(path)
+        ? Path.GetFullPath(path) : Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "STBEditor");
 
     public static string LogFile => Path.Combine(Root, "logs", "editor.log");
@@ -148,6 +150,8 @@ internal sealed class Settings
 
     /// <summary>Local MCP server for compatible clients; off by default.</summary>
     public bool AiBridge { get; set; }
+    public bool LocalApi { get; set; }
+    public bool LocalApiEdits { get; set; }
 
     /// <summary>Port of the AI bridge on 127.0.0.1.</summary>
     public int AiBridgePort { get; set; } = 47110;
