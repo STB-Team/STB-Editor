@@ -99,7 +99,7 @@ Specify `around` and `radius` for a camera-independent comparison with Live. Nav
 are structural only. After an input changes, requests fail with `stale_inputs` until an explicit
 `reopen`. That creates a new load generation. Never discard pending work to recover automatically.
 
-`--allow-edits` authorizes `set_active_plugin`, `place_objects`, `undo` (including `redo:true`)
+`--allow-edits` authorizes `set_active_plugin`, `place_objects`, `translate_navmesh_z`, `undo` (including `redo:true`)
 and `save_test_copy`. Installation also requires `--allow-save` at startup. These options authorize
 only the direct parent/child session. Feed stdin only from a trusted source. Use `--state-dir DIR`
 for separate catalog, preview and backup storage. Each edit requires the reviewed `expected`
@@ -108,6 +108,12 @@ workflow as Live. The CLI acquires exclusive ownership of the physical target an
 editing, through install and reload. Another owner or an unrecognized older editor can prevent writes.
 Other tools need not honor these locks. After successful reload, select a target again for further edits.
 Calls are synchronous. If the process exits, reconcile disk hashes; unsaved drafts are gone.
+
+`translate_navmesh_z` takes `navmesh` (the FormKey from `list_navmeshes`) and `delta_z`
+(a finite vertical displacement in game units; zero validates without editing). Select the plugin that owns
+the isolated mesh. The operation requires an existing island in that plugin's navigation map;
+it does not disconnect edges or doors. Mesh and map move in one undo step. Check the destination
+against collision separately: structural checks cannot tell whether a surface is walkable.
 
 ## Optional HTTP bridge
 

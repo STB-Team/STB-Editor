@@ -2,6 +2,11 @@
 
 Each `## <version>` section is the release description on GitHub (see the Release section of `docs/DEVELOPING.md`).
 
+## Unreleased
+
+- Headless sessions can move an isolated navigation island vertically without rebuilding
+  the rest of the cell. The mesh and its navigation map move together in one undo step.
+
 ## 0.78.0
 
 - Headless file sessions read multiple cells without opening the GUI. Explicit write permissions

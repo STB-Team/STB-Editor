@@ -53,6 +53,37 @@ public static class RawSplice
         return output.ToArray();
     }
 
+    /// <summary>For in-place record edits only. Keep the original TES4 and group tree, including
+    /// empty groups omitted by the writer. New overrides need the writer's tree instead.</summary>
+    public static byte[]? ReplaceExisting(byte[] original, byte[] written, ISet<uint> edited, out int untouched)
+    {
+        untouched = 0;
+        var replacements = new Dictionary<(uint, uint), (int, int)>();
+        foreach (var (type, _, id, offset, size) in RawFormat.RecordHeaders(written))
+        {
+            if (type == "TES4" || !edited.Contains(id)) continue;
+            replacements.Add((TypeKey(type), id), ((int)offset, RawFormat.RecordHeaderSize + (int)size));
+        }
+        if (replacements.Count != edited.Count) return null;
+        var missing = new HashSet<uint>(edited);
+        foreach (var (type, _, id, _, _) in RawFormat.RecordHeaders(original))
+        {
+            if (type == "TES4") continue;
+            if (replacements.ContainsKey((TypeKey(type), id)))
+            {
+                if (!missing.Remove(id)) throw new InvalidDataException($"Duplicate record {id:X8}");
+            }
+            else untouched++;
+        }
+        if (missing.Count != 0) return null;
+
+        using var output = new MemoryStream(original.Length);
+        int replaced = 0;
+        CopyRegion(original, 0, original.Length, output, written, replacements, ref replaced);
+        if (replaced != edited.Count) throw new InvalidDataException("Incomplete in-place record replacement");
+        return output.ToArray();
+    }
+
     private static void CopyRegion(byte[] source, int start, int end, MemoryStream output, byte[] original,
         Dictionary<(uint, uint), (int Offset, int Length)> originals, ref int restored)
     {

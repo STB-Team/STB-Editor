@@ -8,7 +8,7 @@ using StbEditor.Render;
 namespace StbEditor.Cli;
 
 /// <summary>One private stdin/stdout session, one owner of the file-backed document. Never attaches to a GUI.</summary>
-internal sealed class HeadlessCli : IDisposable
+internal sealed partial class HeadlessCli : IDisposable
 {
     private const string Usage = """
         stbedit-cli headless session --game GAME [--mo2 PATH --profile NAME] [--state-dir DIR]
@@ -20,7 +20,7 @@ internal sealed class HeadlessCli : IDisposable
         mutation after losing the process. Closing stdin discards unsaved work.
         """;
     private static readonly string[] Reads = ["get_status", "find_records", "get_record", "load_cell", "list_objects", "list_navmeshes", "get_navmesh", "check_navmeshes", "reopen"];
-    private static readonly string[] Writes = ["set_active_plugin", "place_objects", "undo", "save_test_copy", "save_plugin"];
+    private static readonly string[] Writes = ["set_active_plugin", "place_objects", "translate_navmesh_z", "undo", "save_test_copy", "save_plugin"];
     private readonly string _instance = Guid.NewGuid().ToString("N");
     private readonly HeadlessWorkspace _files;
     private readonly ProtectedSave _saves;
@@ -109,7 +109,7 @@ internal sealed class HeadlessCli : IDisposable
         var args = request["args"]?.AsObject() ?? new JsonObject();
         var expected = request["expected"]?.AsObject();
         if (method == "hello") return Json(new { instance_id = _instance, major = 1, minor = 0, mode = "headless", source = "file",
-            capabilities = new { commands = Reads.Concat(Writes), mutations = Writes, edits = _edits, save = _save, atomic = new[] { "place_objects" } } });
+            capabilities = new { commands = Reads.Concat(Writes), mutations = Writes, edits = _edits, save = _save, atomic = new[] { "place_objects", "translate_navmesh_z" } } });
         if (method == "key.issue") return Reply(ToolResult.Json(Json(new { request_id = _jobs.Issue() })));
         if (method == "job.status")
         {
@@ -209,6 +209,9 @@ internal sealed class HeadlessCli : IDisposable
                 var items = PlacementBatch.Parse(input, _files.Resolve);
                 var placed = PlacementBatch.Place(ws, _files.Catalog, _files.Builder, scene, cell, 0, _active, doc, Required(args, "title"), items);
                 return ToolResult.Json(Json(new { ref_ids = placed.Select(o => o.Reference.ToString()), undo = doc.History.UndoName }));
+            case "translate_navmesh_z":
+                Fields(args, "navmesh", "delta_z");
+                return TranslateNavmeshZ(_active, Required(args, "navmesh"), input);
             case "undo":
                 Fields(args, "redo");
                 if (args["redo"]?.GetValue<bool>() == true) doc.Redo(); else doc.Undo();
