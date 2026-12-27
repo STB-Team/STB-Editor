@@ -347,7 +347,14 @@ public sealed class PluginWriter(Workspace workspace, RecordCatalog catalog)
                 if (created > 0 && created == document.Changes.Count && document.Drafts.Count == 0 &&
                     document.Changes.Keys.All(document.IsNew) && document.Masters is null)
                     rewritten = RawSplice.PreserveHeader(original, rewritten);
-                var spliced = RawSplice.Splice(original, rewritten, editedIds, out var restored);
+                // Updating existing navigation geometry cannot allocate IDs or change group ownership.
+                // A full rewrite can drop empty groups and reset the source ESL's next object ID.
+                int restored = 0;
+                byte[]? spliced = null;
+                if (document.Masters is null && document.Changes.Count == 0 && editedIds.Count > 0 && editedIds.Count == document.Drafts.Count
+                    && document.Drafts.Values.All(d => d is OverrideDraft { Record: NavigationMesh or NavigationMeshInfoMap }))
+                    spliced = RawSplice.ReplaceExisting(original, rewritten, editedIds, out restored);
+                spliced ??= RawSplice.Splice(original, rewritten, editedIds, out restored);
                 File.WriteAllBytes(temp, spliced);
                 warnings.Add($"{restored} untouched record(s) kept byte for byte");
             }

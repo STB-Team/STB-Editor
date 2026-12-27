@@ -133,6 +133,11 @@ See [Headless file sessions](AI-BRIDGE.md#headless-file-sessions). With a prepar
 run `python tools/headless_smoke.py reads`, then `contention`, then `writes`. Each uses another
 copy of the lab profile. The GUI and file clients share placement, protected installation and
 target ownership. Never run these checks against a configured production destination.
+
+For `translate_navmesh_z`, use a scratch copy of a plugin with an isolated NAVM and its NAVI
+island. Check rejection of a connected mesh, Undo/Redo, and a saved reload. Compare the mesh
+vertices, bounds, map point and island geometry; connectivity and other meshes must not change.
+
 ## Live automation
 
 ### Connect and inspect

@@ -35,7 +35,8 @@ requires explicit launch authorization and creates a backup. Live never executes
 
 **Headless:** `stbedit-cli headless session --game PATH` reads saved records, cells and navigation
 without a window. It does not see pending GUI edits. Separate launch grants enable checked
-placement batches and verified saving. See [file sessions](docs/AI-BRIDGE.md#headless-file-sessions).
+placement batches, vertical moves of isolated navigation islands and verified saving.
+See [file sessions](docs/AI-BRIDGE.md#headless-file-sessions).
 
 **Optional HTTP MCP:** existing MCP clients can connect to the same editor session with a separate
 opt-in. Claude Code is an optional launcher, not a requirement. Leave **unsandboxed C# scripting** off
